@@ -1,16 +1,18 @@
 "use client";
 
-import { Check, Cloud, Cpu, FlaskConical, Gauge, Languages, Laptop, Settings, TerminalSquare } from "lucide-react";
+import { Check, Cloud, Cpu, FlaskConical, Gauge, Languages, Laptop, Settings, ShieldCheck, TerminalSquare } from "lucide-react";
 import { useState } from "react";
 import { LANGS, useT } from "@/i18n";
 import { api, useData, type Meta, type Provider } from "../api";
 import { Badge, Button, Card, cx, Select } from "../ui";
 import { BenchView } from "./BenchView";
+import { localBlock, LocalOnlyView, useLocalOnly } from "./LocalOnlyView";
 import { MachineView } from "./MachineView";
 import { ModelsView } from "./ModelsView";
 import { SettingsView } from "./SettingsView";
 
-type Tab = "engine" | "general" | "models" | "machine" | "bench";
+export type SettingsTab = "engine" | "general" | "models" | "machine" | "bench" | "local";
+type Tab = SettingsTab;
 
 // How each kind of provider is presented to the user.
 const KIND: Record<string, { label: string; hint: string; icon: typeof Cpu }> = {
@@ -26,6 +28,7 @@ function EngineSettings({ meta, onChange, onManage }: { meta: Meta; onChange: ()
   const { t } = useT();
   const settings = useData<Record<string, string>>("/api/settings");
   const providers = useData<Provider[]>("/api/crud/providers");
+  const local = useLocalOnly();
   const [pick, setPick] = useState<Record<string, string>>({});
   const current = settings.data?.default_model ?? "";
   const currentSlug = current.split("/")[0];
@@ -64,8 +67,9 @@ function EngineSettings({ meta, onChange, onManage }: { meta: Meta; onChange: ()
             const models = modelsOf(p.slug);
             const active = p.slug === currentSlug;
             const chosen = pick[p.slug] ?? (active ? current : (models[0]?.ref ?? ""));
+            const blocked = localBlock(local.data, p.id);
             return (
-              <Card key={p.id} className={cx("flex flex-col gap-3 p-4", active && "border-accent")}>
+              <Card key={p.id} className={cx("flex flex-col gap-3 p-4", active && "border-accent", blocked && "opacity-60")}>
                 <div className="flex items-start gap-2">
                   <k.icon size={18} className={active ? "text-accent" : "text-fg-muted"} />
                   <div className="min-w-0 flex-1">
@@ -78,6 +82,7 @@ function EngineSettings({ meta, onChange, onManage }: { meta: Meta; onChange: ()
                       )}
                     </div>
                     <div className="text-xs text-fg-muted">{p.name !== k.label ? `${p.name} · ` : ""}{t(k.hint)}</div>
+                    {blocked && <div className="mt-1 text-xs text-amber-400">{t("Bloqué par le mode 100 % local : {reason}", { reason: blocked })}</div>}
                   </div>
                 </div>
                 {models.length ? (
@@ -89,7 +94,7 @@ function EngineSettings({ meta, onChange, onManage }: { meta: Meta; onChange: ()
                         </option>
                       ))}
                     </Select>
-                    <Button variant={active && chosen === current ? "soft" : "primary"} disabled={!chosen || chosen === current} onClick={() => use(chosen)}>
+                    <Button variant={active && chosen === current ? "soft" : "primary"} disabled={!chosen || chosen === current || !!blocked} onClick={() => use(chosen)}>
                       {chosen === current ? t("Utilisé") : t("Utiliser")}
                     </Button>
                   </div>
@@ -135,9 +140,9 @@ function LanguageCard() {
 }
 
 /** Settings hub: engine, general settings (language included), models and machine. */
-export function SettingsHub({ meta, onMetaChange }: { meta: Meta; onMetaChange: () => void }) {
+export function SettingsHub({ meta, onMetaChange, initialTab = "engine" }: { meta: Meta; onMetaChange: () => void; initialTab?: Tab }) {
   const { t } = useT();
-  const [tab, setTab] = useState<Tab>("engine");
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [modelsTab, setModelsTab] = useState<"models" | "hosts">("models");
   const tabs: [Tab, string, typeof Cpu][] = [
     ["engine", "Moteur IA", Cpu],
@@ -145,6 +150,7 @@ export function SettingsHub({ meta, onMetaChange }: { meta: Meta; onMetaChange: 
     ["models", "Modèles et fournisseurs", Cloud],
     ["machine", "Machine", Gauge],
     ["bench", "Banc d'essai", FlaskConical],
+    ["local", "100 % local", ShieldCheck],
   ];
   return (
     <div className="flex h-full flex-col">
@@ -176,6 +182,7 @@ export function SettingsHub({ meta, onMetaChange }: { meta: Meta; onMetaChange: 
         {tab === "models" && <ModelsView key={modelsTab} onChange={onMetaChange} initialTab={modelsTab} />}
         {tab === "machine" && <MachineView onChange={onMetaChange} />}
         {tab === "bench" && <BenchView meta={meta} />}
+        {tab === "local" && <LocalOnlyView onChange={onMetaChange} />}
       </div>
     </div>
   );

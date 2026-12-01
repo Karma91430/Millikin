@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process";
 import { getSettings, list, type Provider } from "./db";
 import { ollamaBase, ollamaHeaders } from "./gateway";
+import { localOnlyDoctor, providerAllowed } from "./localOnly";
 import { assess, detectHardware, recommend } from "./machine";
 
 export type Check = { ok: boolean; detail: string };
@@ -25,17 +26,21 @@ export async function probe(url: string, ok: (r: Response) => boolean | Promise<
 export async function toolsHealth() {
   const s = getSettings();
   const searx = s.searxng_url.replace(/\/+$/, "");
-  const host = list<Provider>("providers").find((p) => p.enabled && p.type === "ollama");
+  const { report, ...local_only } = await localOnlyDoctor();
+  // In 100 % local mode the diagnostic itself contacts nothing outside the local network.
+  const blocked = (local: boolean) => (report.enabled && !local ? { ok: false, detail: "bloqué (mode 100 % local)" } : null);
+  const host = list<Provider>("providers").find((p) => p.enabled && p.type === "ollama" && !blocked(report.providers.find((x) => x.id === p.id)?.local ?? true));
   const [searxng, fallback, ollama, node, python, git] = await Promise.all([
-    probe(`${searx}/search?q=test&format=json`, async (r) => r.ok && !!(await r.json().catch(() => null)), () => searx),
-    s.web_fallback === "off" ? Promise.resolve({ ok: false, detail: "désactivé" }) : probe("https://html.duckduckgo.com/html/?q=test", (r) => r.ok, () => "html.duckduckgo.com"),
+    blocked(report.web.searxng.local) ?? probe(`${searx}/search?q=test&format=json`, async (r) => r.ok && !!(await r.json().catch(() => null)), () => searx),
+    blocked(false) ?? (s.web_fallback === "off" ? Promise.resolve({ ok: false, detail: "désactivé" }) : probe("https://html.duckduckgo.com/html/?q=test", (r) => r.ok, () => "html.duckduckgo.com")),
     host ? probe(`${ollamaBase(host)}/api/version`, (r) => r.ok, () => host.name) : Promise.resolve({ ok: false, detail: "aucun hôte" }),
     run("node", ["--version"]),
     run("python3", ["--version"]),
     run("git", ["--version"]),
   ]);
   return {
-    checks: { searxng, fallback, ollama, node, python, git },
+    checks: { searxng, fallback, ollama, node, python, git, local_only },
+    local_only: report,
     tools: {
       web_search: searxng.ok || fallback.ok,
       fetch_url: true,
@@ -50,7 +55,8 @@ export async function machineReport() {
   const hardware = await detectHardware();
   const s = getSettings();
   const numCtx = Number(s.num_ctx) || 16384;
-  const p = list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
+  const found = list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
+  const p = found && (await providerAllowed(found)) ? found : undefined;
   let installed: { name: string; size: number; parameter_size?: string }[] = [];
   let loaded: { name: string; size: number; size_vram: number }[] = [];
   let version: string | undefined;

@@ -4,6 +4,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, getSettings, list, logUsage, newId, type ModelRow, type Provider } from "./db";
 import { withProviderSlot } from "./concurrency";
+import { assertLocalProvider, providerAllowed } from "./localOnly";
 import { anthropicChat, cliAvailable, cliChat, listProviderModels, openaiChat, openaiEmbed, PROVIDER_PRESETS } from "./providers";
 import { CALL_OPEN, extractTextToolCalls } from "./toolcalls";
 
@@ -173,6 +174,7 @@ async function chatOnce(opts: {
   onReasoning?: (t: string) => void;
 }): Promise<StreamResult> {
   const res = resolveModel(effectiveModel(opts.agentId, opts.ref));
+  await assertLocalProvider(res.provider);
   const s = getSettings();
   if (res.provider.type !== "ollama") return otherChat(res, opts);
   const caps = await capabilities(res.provider, res.model);
@@ -325,6 +327,7 @@ export async function complete(opts: { ref?: string | null; messages: ChatMessag
 
 export async function embed(texts: string[], ref?: string | null): Promise<number[][]> {
   const res = resolveModel(ref, "embedding");
+  await assertLocalProvider(res.provider);
   const out: number[][] = [];
   const started = Date.now();
   let tokens = 0;
@@ -369,6 +372,7 @@ export async function embed(texts: string[], ref?: string | null): Promise<numbe
 
 /** Sync the catalog with the models installed on an Ollama host. */
 export async function discoverModels(p: Provider): Promise<{ added: number; total: number }> {
+  await assertLocalProvider(p);
   if (p.type !== "ollama") {
     const found = await listProviderModels(p);
     const ins = db().prepare("INSERT INTO models (id, provider_id, model, label, kind, supports_tools, enabled) VALUES (?,?,?,?,?,1,1) ON CONFLICT(provider_id, model) DO UPDATE SET kind = excluded.kind");
@@ -435,6 +439,7 @@ export async function modelRefs(): Promise<ModelRef[]> {
   const providers = list<Provider>("providers");
   const catalog = list<ModelRow>("models");
   for (const p of providers.filter((x) => x.enabled && x.type === "ollama")) {
+    if (!(await providerAllowed(p))) continue;
     const installed = await fetch(`${ollamaBase(p)}/api/tags`, { headers: ollamaHeaders(p), signal: AbortSignal.timeout(2000) })
       .then((r) => r.json() as Promise<{ models?: { name: string }[] }>)
       .then((j) => (j.models ?? []).map((m) => m.name).sort())

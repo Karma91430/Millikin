@@ -3,6 +3,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import type { McpServer } from "./db";
+import { agentProcessEnv, assertLocalTarget } from "./localOnly";
 
 export type McpTool = { name: string; description?: string; inputSchema: Record<string, unknown> };
 type Conn = { key: string; client: Client; tools: McpTool[] };
@@ -11,9 +12,12 @@ type Conn = { key: string; client: Client; tools: McpTool[] };
 const g = globalThis as unknown as { __millikinMcp?: Map<string, Conn> };
 const conns = (g.__millikinMcp ??= new Map());
 
-const configKey = (s: McpServer) => JSON.stringify([s.transport, s.command, s.args, s.env, s.url, s.headers]);
+// The 100 % local environment is part of the key: toggling the mode restarts stdio servers with it.
+const configKey = (s: McpServer) => JSON.stringify([s.transport, s.command, s.args, s.env, s.url, s.headers, agentProcessEnv()]);
 
 async function connect(s: McpServer): Promise<Conn> {
+  // Checked before reusing a connection too: turning the 100 % local mode on cuts remote servers off.
+  if (s.transport !== "stdio") await assertLocalTarget(s.url, `le serveur MCP ${s.name}`);
   const key = configKey(s);
   const existing = conns.get(s.id);
   if (existing?.key === key) return existing;
@@ -26,7 +30,7 @@ async function connect(s: McpServer): Promise<Conn> {
       new StdioClientTransport({
         command: s.command,
         args: s.args ?? [],
-        env: { ...(process.env as Record<string, string>), ...(s.env ?? {}) },
+        env: { ...(process.env as Record<string, string>), ...(s.env ?? {}), ...agentProcessEnv() },
         stderr: "ignore",
       }),
     );

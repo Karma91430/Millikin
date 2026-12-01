@@ -255,6 +255,14 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   parallel_mode: "off",
   /** Agents active at the same time in a project when the parallel mode is on ("auto" = from the provider's limit). */
   max_concurrent_agents: "auto",
+  /** "100 % local" mode (see localOnly.ts); MILLIKIN_LOCAL_ONLY=1 forces it on. */
+  local_only: "off",
+  /** Hosts trusted as local by that mode: names, ".suffix", IPs or CIDR, separated by commas or lines. */
+  local_allowlist: "",
+  /** Internal npm registry given to the agents' commands in that mode ("" = none). */
+  local_package_registry: "",
+  /** Model downloads (ollama pull) in that mode, always on an explicit action: on | off. */
+  local_allow_model_downloads: "on",
 };
 
 export function getSettings(): Record<string, string> {

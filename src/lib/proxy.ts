@@ -1,5 +1,6 @@
 import { getSettings, logUsage, newId } from "./db";
 import { chatStream, ollamaBase, ollamaHeaders, resolveModel, type ChatMessage, type ToolDef } from "./gateway";
+import { assertLocalProvider } from "./localOnly";
 
 export function checkProxyAuth(req: Request): Response | null {
   const key = getSettings().proxy_key;
@@ -16,6 +17,7 @@ export async function forward(req: Request, endpoint: "chat/completions" | "embe
   let res;
   try {
     res = resolveModel(String(body.model ?? ""), endpoint === "embeddings" ? "embedding" : "chat");
+    await assertLocalProvider(res.provider);
   } catch (e) {
     return Response.json({ error: { message: String(e instanceof Error ? e.message : e) } }, { status: 400 });
   }

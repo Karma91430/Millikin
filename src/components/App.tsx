@@ -11,7 +11,8 @@ import { AgentsView } from "./views/AgentsView";
 import { KnowledgeView } from "./views/KnowledgeView";
 import { McpView } from "./views/McpView";
 import { ProjectsView } from "./views/ProjectsView";
-import { SettingsHub } from "./views/SettingsHub";
+import { LocalOnlyBadge, useLocalOnly } from "./views/LocalOnlyView";
+import { SettingsHub, type SettingsTab } from "./views/SettingsHub";
 import { SkillsView } from "./views/SkillsView";
 import { TeamsView } from "./views/TeamsView";
 
@@ -88,8 +89,13 @@ function Workspace({ me, onAuthChange }: { me: Me; onAuthChange: () => void }) {
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
   const [createFrom, setCreateFrom] = useState<string | null>(null);
   const meta = useData<Meta>("/api/meta");
+  // 100 % local badge: refreshed on every navigation and after settings changes.
+  const localOnly = useLocalOnly();
+  const [settingsTab, setSettingsTab] = useState<SettingsTab | undefined>();
 
-  const go = (v: View) => {
+  const go = (v: View, tab?: SettingsTab) => {
+    setSettingsTab(tab);
+    localOnly.reload();
     setView(v);
     viewRef.current = v;
     try {
@@ -164,6 +170,7 @@ function Workspace({ me, onAuthChange }: { me: Me; onAuthChange: () => void }) {
           <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">M</span>
           <span className={cx("text-sm font-semibold", labelCls)}>Millikin</span>
         </div>
+        <LocalOnlyBadge report={localOnly.data} onOpen={() => go("settings", "local")} labelCls={labelCls} />
         {NAV.filter((n) => n.id !== "admin" || isAdmin).map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -295,7 +302,7 @@ function Workspace({ me, onAuthChange }: { me: Me; onAuthChange: () => void }) {
             {view === "skills" && <SkillsView />}
             {view === "knowledge" && <KnowledgeView />}
             {view === "mcp" && <McpView />}
-            {view === "settings" && m && <SettingsHub meta={m} onMetaChange={meta.reload} />}
+            {view === "settings" && m && <SettingsHub key={settingsTab ?? "default"} meta={m} initialTab={settingsTab} onMetaChange={() => (meta.reload(), localOnly.reload())} />}
             {view === "admin" && isAdmin && m && <AdminView meta={m} projects={projects.data ?? []} setupMode={me.setup} onAccountsEnabled={onAuthChange} />}
           </div>
         )}

@@ -145,6 +145,7 @@ const CHECK_LABELS: Record<string, [string, string]> = {
   node: ["Node.js", "Scripts JS/TS via run_command"],
   python: ["Python", "Scripts Python via run_command"],
   git: ["Git", "Versionnage via run_command"],
+  local_only: ["Mode 100 % local", "Conformité réseau (Réglages → 100 % local)"],
 };
 
 /** Can the agent tools actually work on this machine? */

@@ -44,6 +44,7 @@ Think of it as **LiteLLM and an agent workspace fused together**, with a Kanban 
 | 🏃 **Planning & sprints** | One click: the project lead, with the tech lead, breaks the project into **estimated tasks** (story points, priority, assignee) grouped into **sprints**. |
 | 👤 **Agent profiles** | 34 ready-made profiles in 7 categories, each with the tools its role needs; your own profiles; AI-generated agents or whole teams. |
 | 🔌 **Any model engine** | Ollama (default, local), OpenAI-compatible APIs (OpenAI, Mistral, Groq, OpenRouter, LM Studio), Anthropic, or the **Claude Code / Codex CLIs** with your subscription. Switch the default model from the sidebar. |
+| 🔒 **100 % local mode** | One switch (or `MILLIKIN_LOCAL_ONLY=1`) and the engine refuses every provider, page, API or MCP server outside your network; a badge and a compliance report show what is not local. |
 | 👥 **Accounts & admin space** | Optional multi-user mode: roles (admin / member / viewer), visible projects, allowed tools, team and project limits, monthly **credits** (tokens weighted per provider), local-network access. |
 | 🆕 **Guided project setup** | Name and description, then a team **suggested by AI** (from your agents and 34 profiles), picked by hand or copied from a template, and the **modules** you need. |
 | 📚 **RAG, skills, MCP** | Local embeddings over your docs (txt, md, pdf, code), reusable Markdown skills, and any **MCP** server (stdio or HTTP). |
@@ -229,6 +230,34 @@ Library functions without Next, for scripts and the command line: `planParallelS
 `clearAutoLimit` (`parallel.ts`). Tests: `node scripts/test-parallel.mjs` (fake OpenAI-compatible server, no GPU needed);
 `node scripts/test-parallel.mjs --real-quick ollama/qwen3:8b` runs a tiny real sweep.
 
+## 100 % local mode
+
+For deployments where nothing may leave the network (e.g. a VM next to GPU servers running vLLM —
+see [the 100 % local GPU VM guide](docs/local-gpu-vm.md)). Turn it on in **Réglages → 100 % local**, or force it
+with `MILLIKIN_LOCAL_ONLY=1` (then locked in the interface). Off by default; when off nothing changes.
+
+When on, the engine itself refuses at call time (not just in the interface), with an explicit error such as
+`Mode 100 % local : le fournisseur OpenAI (api.openai.com) n'est pas local`:
+
+- **Providers** whose URL is not local: loopback, private ranges (10/8, 172.16/12, 192.168/16, fc00::/7),
+  CGNAT / Tailscale (100.64/10), link-local, `localhost`, and names of the local network (`.lan`, `.local`, `.internal`,
+  `.home.arpa`, single label) that really resolve to such addresses. Cloud APIs and the Claude Code / Codex CLIs are refused.
+  A public-looking name is refused even if it resolves to a private address unless it is in the **allowlist**
+  (names, `.suffixes`, IPs, CIDR): the check resolves then verifies, but the connection resolves again (DNS rebinding).
+  Chats, embeddings, model sync and the OpenAI-compatible proxy all go through this check.
+- **Web search** through local SearXNG only (no DuckDuckGo fallback, whatever the setting); **page reading and API calls**
+  only to local or allowlisted hosts, every redirect checked; **MCP servers** over http/sse only when local.
+- **Agent processes** (shell commands, stdio MCP servers) get `HTTP(S)_PROXY` / `ALL_PROXY` pointing to a closed port,
+  `NO_PROXY` for the local network and the allowlist, and `npm_config_registry` when an internal registry is set.
+- **Model downloads** (`ollama pull`) stay possible on your explicit action, with a warning; they can be refused once set up.
+
+A permanent badge (green / orange) and the compliance report list providers, default models, agents (and their projects)
+using a non-local model, MCP servers, web search and shell policy. `GET /api/tools/health` includes the same check.
+
+**Limits.** The mode is an application-level guard, not a network boundary: a program started by an agent that ignores proxy
+variables, the model servers themselves (vLLM, Ollama, SearXNG) and a "local" relay to a cloud API (LiteLLM…) can still reach
+the internet. A firewall on the VM that only allows the local network (nftables / iptables examples in the guide) is what makes it watertight.
+
 ## OpenAI-compatible proxy
 
 `http://127.0.0.1:3210/api/v1` exposes `/chat/completions`, `/embeddings` and `/models`. Use `ollama/qwen3:8b` as the model
@@ -247,6 +276,7 @@ name. An optional key can be set in **Réglages**. Every call is logged under **
 | `src/lib/tools.ts`, `mcp.ts`, `rag.ts` | Built-in tools, MCP client, chunking + embeddings + cosine search. |
 | `src/lib/bench.ts`, `loadtest.ts` | Test bench (reference scenarios, hidden checks) and the load test built on it; `loadtest.ts` has no Next dependency (contract at the top of the file). Tests: `node scripts/test-loadtest.mjs`. |
 | `src/lib/concurrency.ts`, `parallel.ts`, `parallelBench.ts` | Parallel mode: semaphores (provider calls, project agents), file claims and fan-out; settings, automatic limits and probe; parallelism sweep. No Next dependency. Tests: `node scripts/test-parallel.mjs`. |
+| `src/lib/localOnly.ts` | 100 % local mode: target classification, engine hooks, agent process environment, compliance report. |
 | `src/lib/team.ts`, `trace.ts` | Team graph model; shared run-trace format (one node per agent call). |
 | `src/lib/locks.ts` | Run locks shared by every process on the database (web server, CLI). |
 | `src/cli/` | The `millikin` command: one file per command group in `commands/`, standalone and HTTP backends in `core/`. |
@@ -264,6 +294,7 @@ Both are git-ignored.
 - Provider keys and MCP headers are stored in plain text in the local SQLite database.
 - File tools cannot leave the project folder; `run_command` is opt-in per agent.
 - The CLI in standalone mode opens the database directly and acts without an account, like single-user mode (whoever can run it can read the database files anyway); with `--server` it goes through the accounts and permissions. Its session token is stored in `~/.config/millikin/credentials.json` (mode 600), and `setup vllm` only reads an API key from an environment variable or a masked prompt.
+- The **100 % local mode** refuses non-local targets inside Millikin; complete network isolation needs an egress firewall on the machine ([guide](docs/local-gpu-vm.md)).
 
 ## Contributing
 

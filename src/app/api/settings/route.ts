@@ -1,5 +1,6 @@
 import { denied, guard } from "@/lib/access";
 import { getSettings, setSettings } from "@/lib/db";
+import { setLocalOnly } from "@/lib/localOnly";
 
 // Settings anyone may change (interface language); everything else is for admins.
 const PERSONAL = new Set(["language"]);
@@ -19,6 +20,8 @@ export async function POST(req: Request) {
   try {
     const values = (await req.json()) as Record<string, string>;
     guard(req, Object.keys(values).every((k) => PERSONAL.has(k)) ? "read" : "admin");
+    // Refused while MILLIKIN_LOCAL_ONLY forces the mode.
+    if ("local_only" in values) setLocalOnly(values.local_only === "on");
     setSettings(values);
     return Response.json(getSettings());
   } catch (e) {

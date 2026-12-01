@@ -1,5 +1,6 @@
 import { getSettings, list, measuredSpeeds, type Provider } from "@/lib/db";
 import { ollamaBase, ollamaHeaders } from "@/lib/gateway";
+import { providerAllowed } from "@/lib/localOnly";
 import { ALL_USES, detectHardware, filterLibrary, library, missingForRoles, recommend, recommendForRoles, ROLES, type LibraryFilter, type Role } from "@/lib/machine";
 
 const bool = (v: string | null) => (v === null || v === "" ? undefined : v === "1" || v === "true");
@@ -23,7 +24,9 @@ export async function GET(req: Request) {
   const hardware = await detectHardware();
   const s = getSettings();
   const numCtx = Number(s.num_ctx) || 16384;
-  const p = list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
+  const found = list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
+  // 100 % local mode: a non-local Ollama host is not contacted.
+  const p = found && (await providerAllowed(found)) ? found : undefined;
   let installed: { name: string; size: number; parameter_size?: string }[] = [];
   let loaded: { name: string; size: number; size_vram: number }[] = [];
   let version: string | undefined;

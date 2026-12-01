@@ -1,5 +1,6 @@
 // Network tools for agents: web search (SearXNG, DuckDuckGo fallback), URL reading, HTTP/API calls.
 import { getSettings } from "./db";
+import { guardedFetch, isLocalOnly, LocalOnlyError } from "./localOnly";
 
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36 Millikin";
 const MAX_BYTES = 3 * 1024 * 1024;
@@ -71,7 +72,7 @@ async function readCapped(r: Response): Promise<{ bytes: Uint8Array; truncated: 
 
 async function searxng(query: string, n: number): Promise<SearchResult[]> {
   const base = getSettings().searxng_url.replace(/\/+$/, "");
-  const r = await fetch(`${base}/search?q=${encodeURIComponent(query)}&format=json`, { signal: AbortSignal.timeout(15000) });
+  const r = await guardedFetch(`${base}/search?q=${encodeURIComponent(query)}&format=json`, { signal: AbortSignal.timeout(15000) }, "le serveur SearXNG");
   if (!r.ok) throw new Error(`SearXNG ${r.status}${r.status === 403 ? " (active le format json dans settings.yml)" : ""}`);
   const j = (await r.json()) as { results?: { title: string; url: string; content?: string }[] };
   return (j.results ?? []).slice(0, n).map((x) => ({ title: x.title, url: x.url, snippet: (x.content ?? "").slice(0, 300) }));
@@ -110,7 +111,7 @@ async function searchUncached(query: string, n: number): Promise<string> {
     results = await searxng(query, n);
   } catch (e) {
     note = e instanceof Error ? e.message : String(e);
-    if (s.web_fallback === "off") throw new Error(`Recherche indisponible : ${note} (secours désactivé dans Réglages)`);
+    if (s.web_fallback === "off" || isLocalOnly()) throw new Error(`Recherche indisponible : ${note} (secours ${isLocalOnly() ? "bloqué par le mode 100 % local" : "désactivé dans Réglages"})`);
     results = await duckduckgo(query, n).catch((e2) => {
       throw new Error(`Recherche indisponible : SearXNG (${note}) puis DuckDuckGo (${e2 instanceof Error ? e2.message : e2})`);
     });
@@ -152,8 +153,9 @@ export async function fetchUrl(url: string): Promise<string> {
 async function fetchUncached(url: string): Promise<string> {
   let r: Response;
   try {
-    r = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000), headers: { "user-agent": UA, accept: "text/html,application/json,text/plain,*/*;q=0.8" } });
+    r = await guardedFetch(url, { redirect: "follow", signal: AbortSignal.timeout(20000), headers: { "user-agent": UA, accept: "text/html,application/json,text/plain,*/*;q=0.8" } }, "la page");
   } catch (e) {
+    if (e instanceof LocalOnlyError) throw e;
     throw new Error(`Impossible de joindre ${url} : ${e instanceof Error ? e.message : e}`);
   }
   const type = (r.headers.get("content-type") ?? "").toLowerCase();
@@ -203,8 +205,9 @@ export async function httpRequest(a: { method?: unknown; url?: unknown; headers?
   const started = Date.now();
   let r: Response;
   try {
-    r = await fetch(url, { method, headers, body, redirect: "follow", signal: AbortSignal.timeout(timeout) });
+    r = await guardedFetch(url, { method, headers, body, redirect: "follow", signal: AbortSignal.timeout(timeout) }, "l'API");
   } catch (e) {
+    if (e instanceof LocalOnlyError) throw e;
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(`${method} ${url} a échoué : ${/timeout|abort/i.test(msg) ? `délai de ${timeout / 1000} s dépassé` : msg}`);
   }
