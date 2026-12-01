@@ -1,5 +1,5 @@
 // Built-in skill library: install state and installation (shared by the API and the CLI).
-import { list, upsert, userAgents, type Agent, type Skill } from "./db";
+import { list, upsert, userAgents, type Skill } from "./db";
 import { SKILL_LIBRARY } from "./skillLibrary";
 
 const key = (name: string) => name.trim().toLowerCase();
