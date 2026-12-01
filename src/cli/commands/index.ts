@@ -6,11 +6,12 @@ import { knowledgeGroup } from "./knowledge";
 import { modelsGroup } from "./models";
 import { projectsGroup } from "./projects";
 import { runsGroup } from "./runs";
+import { setupGroup } from "./setup";
 import { sprintsGroup } from "./sprints";
 import { systemGroup } from "./system";
 import { tasksGroup } from "./tasks";
 import { teamGroup } from "./team";
 
-export const groups: CommandGroup[] = [chatGroup, projectsGroup, tasksGroup, sprintsGroup, runsGroup, teamGroup, modelsGroup, knowledgeGroup, systemGroup];
+export const groups: CommandGroup[] = [chatGroup, projectsGroup, tasksGroup, sprintsGroup, runsGroup, teamGroup, modelsGroup, setupGroup, knowledgeGroup, systemGroup];
 
 export const commands = groups.flatMap((g) => g.commands);

@@ -2,7 +2,7 @@
 // Usage: npm run build:cli && npm run test:cli
 //   MILLIKIN_TEST_OLLAMA=1            also chat with the default model through a local Ollama
 //   MILLIKIN_TEST_SERVER=<url>        also run commands through a server started on a throw-away data folder
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -49,7 +49,7 @@ if (!fs.existsSync(path.join(root, "dist", "cli", "millikin.mjs"))) {
 test("help: overview lists every group, fits in 80 columns", () => {
   const r = run(["help"]);
   ok(r);
-  for (const g of ["Discussion", "Projets", "Board (tâches)", "Sprints", "Exécutions", "Agents et équipes", "Modèles et fournisseurs", "Connaissances et compétences", "Système", "Options globales"]) expect(r.out.includes(g), `groupe absent : ${g}`);
+  for (const g of ["Discussion", "Projets", "Board (tâches)", "Sprints", "Exécutions", "Agents et équipes", "Modèles et fournisseurs", "Configuration", "Connaissances et compétences", "Système", "Options globales"]) expect(r.out.includes(g), `groupe absent : ${g}`);
   const long = r.out.split("\n").filter((l) => [...l].length > 80);
   expect(!long.length, `lignes > 80 colonnes :\n${long.join("\n")}`);
 });
@@ -63,7 +63,7 @@ test("help --all and /help unroll topics and every command", () => {
   for (const args of [["help", "--all"], ["/help"]]) {
     const r = run(args);
     ok(r);
-    for (const t of ["Concepts", "Modes", "Variables d'environnement", "Démarrer l'app web / déployer", "Codes de sortie", "millikin task run <tâche>", "millikin serve", "Exemples"]) expect(r.out.includes(t), `${args.join(" ")} : « ${t} » absent`);
+    for (const t of ["Concepts", "Modes", "Variables d'environnement", "Démarrer l'app web / déployer", "Codes de sortie", "Setup 100 % vLLM (VM GPU)", "millikin task run <tâche>", "millikin serve", "Exemples"]) expect(r.out.includes(t), `${args.join(" ")} : « ${t} » absent`);
     const long = r.out.split("\n").filter((l) => [...l].length > 80);
     expect(!long.length, `lignes > 80 colonnes :\n${long.slice(0, 5).join("\n")}`);
   }
@@ -78,7 +78,7 @@ test("help: every command and topic has a page", () => {
     ok(r);
     expect(r.out.trim().length > 0, `aide vide : ${n}`);
   }
-  for (const t of ["concepts", "modes", "env", "serve", "codes"]) ok(run(["help", t]));
+  for (const t of ["concepts", "modes", "env", "serve", "vllm", "codes"]) ok(run(["help", t]));
   const r = run(["task", "run", "--help"]);
   ok(r);
   expect(r.out.includes("millikin task run <tâche>") && r.out.includes("Options"), "task run --help");
@@ -255,6 +255,102 @@ test("stale lock (dead process, or expired) is taken over", () => {
   d.close();
   expect(left.n === 0, `verrou non libéré en fin d'exécution (${left.n})`);
 });
+
+// ---------------------------------------------------------------- fake OpenAI-compatible server (vLLM)
+
+// Runs in a child process (spawnSync blocks this one). /noembed/v1 serves no embedding model; /stats reports
+// the highest number of simultaneous chat requests and the last Authorization header.
+const FAKE = `
+const http = require("node:http");
+let inflight = 0, maxInflight = 0, lastAuth = "";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+http.createServer(async (req, res) => {
+  let body = "";
+  for await (const ch of req) body += ch;
+  lastAuth = req.headers.authorization || lastAuth;
+  const noembed = req.url.startsWith("/noembed");
+  const url = req.url.replace(/^\\/noembed/, "");
+  const json = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
+  if (url === "/stats") return json({ maxInflight, lastAuth });
+  if (url === "/v1/models") return json({ data: ["fake-chat", "fake-nousage", ...(noembed ? [] : ["fake-embed"])].map((id) => ({ id })) });
+  if (url === "/v1/embeddings") return json({ data: [{ embedding: [0.1, 0.2, 0.3] }], usage: { prompt_tokens: 1 } });
+  if (url === "/v1/chat/completions") {
+    const b = JSON.parse(body);
+    inflight++; maxInflight = Math.max(maxInflight, inflight);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const n = Math.min(20, b.max_tokens || 20);
+    await sleep(80);
+    for (let i = 0; i < n; i++) { res.write("data: " + JSON.stringify({ choices: [{ delta: { content: i ? " ok" : "OK" } }] }) + "\\n\\n"); await sleep(5); }
+    if (b.model !== "fake-nousage") res.write("data: " + JSON.stringify({ choices: [], usage: { prompt_tokens: 12, completion_tokens: n } }) + "\\n\\n");
+    res.end("data: [DONE]\\n\\n");
+    inflight--;
+    return;
+  }
+  res.writeHead(404); res.end("{}");
+}).listen(0, "127.0.0.1", function () { process.stdout.write(String(this.address().port) + "\\n"); });
+`;
+const fake = spawn(process.execPath, ["-e", FAKE], { stdio: ["ignore", "pipe", "inherit"] });
+const fakePort = await new Promise((resolve) => fake.stdout.once("data", (d) => resolve(Number(String(d).trim()))));
+const fakeUrl = `http://127.0.0.1:${fakePort}`;
+const fakeStats = () => JSON.parse(spawnSync("curl", ["-s", `${fakeUrl}/stats`], { encoding: "utf8" }).stdout || "{}");
+
+test("setup vllm: refuses a key on the command line, a missing variable, and a missing choice without a terminal", () => {
+  ok(run(["setup", "vllm", "--url", fakeUrl, "--api-key", "sk-test-123", "--yes"]), 2);
+  ok(run(["setup", "vllm", "--url", fakeUrl, "--api-key-env", "MILLIKIN_TEST_ABSENT_VAR", "--yes"]), 2);
+  ok(run(["setup", "vllm", "--url", fakeUrl, "--yes"]), 2); // two chat models served, no --chat, no terminal
+  ok(run(["setup", "vllm", "--url", "http://127.0.0.1:9", "--chat", "x", "--yes"]), 6);
+});
+
+test("setup vllm: provider, default chat and embedding models, key from the environment", () => {
+  const r = run(["setup", "vllm", "--url", fakeUrl, "--api-key-env", "FAKE_VLLM_KEY", "--chat", "fake-chat", "--embed", "fake-embed", "--yes"], { env: { FAKE_VLLM_KEY: "secret-from-env" } });
+  ok(r);
+  expect(!r.out.includes("secret-from-env") && !r.err.includes("secret-from-env"), "la clé apparaît dans la sortie");
+  expect(fakeStats().lastAuth === "Bearer secret-from-env", "clé non envoyée au serveur");
+  expect(run(["settings", "get", "default_model"]).out.trim() === "vllm/fake-chat", "default_model");
+  expect(run(["settings", "get", "embedding_model"]).out.trim() === "vllm/fake-embed", "embedding_model");
+  const p = json(run(["providers", "--json"])).find((x) => x.slug === "vllm");
+  expect(p && p.type === "openai" && p.base_url === `${fakeUrl}/v1` && p.api_key === "••••••••", JSON.stringify(p));
+  ok(run(["setup", "show"]));
+});
+
+test("setup vllm: a second server for embeddings, and a clear warning without any", () => {
+  ok(run(["setup", "vllm", "--url", fakeUrl, "--chat", "fake-chat", "--embed", `${fakeUrl}/v1`, "--embed-model", "fake-embed", "--yes"]));
+  expect(run(["settings", "get", "embedding_model"]).out.trim() === "vllm-embed/fake-embed", "embedding sur le second fournisseur");
+  ok(run(["settings", "set", "embedding_model", "--reset"]));
+  const r = run(["setup", "vllm", "--url", `${fakeUrl}/noembed/v1`, "--name", "gpu", "--chat", "fake-chat", "--yes"]);
+  ok(r);
+  expect(/RAG/.test(r.out) && /--embed http/.test(r.out), r.out);
+  expect(run(["settings", "get", "embedding_model"]).out.trim() === "ollama/nomic-embed-text:latest", "embedding inchangé");
+});
+
+test("models speed on an OpenAI-compatible server: TTFT, throughput, usage or chunk count, saved speed", () => {
+  const r = json(run(["models", "speed", "vllm/fake-chat", "--runs", "2", "--max-tokens", "20", "--json"]));
+  expect(r.ttftMs.median >= 70 && r.genTokensPerSec.median > 0 && r.source === "usage" && r.samples.length === 2, JSON.stringify(r));
+  expect(JSON.parse(run(["settings", "get", "model_speeds"]).out)["fake-chat"] === r.genTokensPerSec.median, "débit enregistré");
+  const c = json(run(["models", "speed", "vllm/fake-nousage", "--runs", "1", "--no-save", "--json"]));
+  expect(c.source === "chunks", `source ${c.source}`);
+  ok(run(["models", "speed"]), 2); // no model and no terminal
+  ok(run(["models", "speed", "vllm/absent"]), 3);
+  ok(run(["models", "speed", "vllm/fake-chat", "--server", "http://127.0.0.1:9"]), 7);
+});
+
+test("models speed --concurrency sends simultaneous requests and reports the aggregate", () => {
+  const r = json(run(["models", "speed", "vllm/fake-chat", "--runs", "1", "--concurrency", "3", "--no-save", "--json"]));
+  expect(r.aggregateTokensPerSec > 0 && r.samples.length === 3, JSON.stringify(r));
+  expect(fakeStats().maxInflight >= 3, `concurrence vue par le serveur : ${fakeStats().maxInflight}`);
+});
+
+test("doctor flags a default model whose provider is disabled", () => {
+  ok(run(["settings", "set", "default_model", "ollama/qwen3:8b"]));
+  ok(run(["providers", "disable", "ollama"]));
+  const r = run(["doctor"]);
+  ok(r, 1);
+  expect(/Modèle par défaut.*absent ou désactivé.*setup vllm/.test(r.out), r.out);
+  ok(run(["providers", "enable", "ollama"]));
+  ok(run(["settings", "set", "default_model", "--reset"]));
+});
+
+fake.kill();
 
 // ---------------------------------------------------------------- optional: a real model, a real server
 

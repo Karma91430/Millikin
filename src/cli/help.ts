@@ -2,6 +2,7 @@
 import { commands, groups } from "./commands";
 import { c, print, width, wrap } from "./core/output";
 import { GLOBAL_OPTIONS, type CommandGroup, type CommandSpec, type OptionSpec } from "./core/registry";
+import { VLLM_TOPIC } from "./commands/setup";
 import { version } from "./commands/system";
 
 const COLS = () => Math.min(process.stdout.columns || 80, 80);
@@ -61,11 +62,11 @@ NEXT_DIST_DIR        Dossier de build de Next.js pour millikin serve (.next par 
     title: "Démarrer l'app web / déployer",
     text: `Depuis le dépôt (Node 22+, Ollama conseillé) :
   npm install
-  npm run dev          développement sur http://127.0.0.1:3210  (millikin serve)
+  npm run dev          développement, http://127.0.0.1:3210  (millikin serve)
   npm run build        construire la version de production
-  npm run start        production sur 127.0.0.1:3210            (millikin serve --prod)
-  npm run dev:lan      réseau local, développement               (millikin serve --lan)
-  npm run start:lan    réseau local, production                  (millikin serve --prod --lan)
+  npm run start        production, 127.0.0.1:3210     (millikin serve --prod)
+  npm run dev:lan      réseau local, développement    (millikin serve --lan)
+  npm run start:lan    réseau local, production       (serve --prod --lan)
 Le réseau local exige un compte administrateur (créé depuis la machine) et l'accès réseau activé dans Administration ; chaque requête réseau demande alors une session.
 
 Installer la commande millikin :
@@ -74,6 +75,7 @@ Installer la commande millikin :
 
 Autre machine (ex. un Raspberry Pi ou un serveur) : le dépôt ne fournit pas d'image Docker ; installe Node 22+, clone le dépôt, npm install, npm run build, puis npm run start:lan (ou start derrière un proxy). Les données vivent dans data/ (ou MILLIKIN_DATA_DIR) : sauvegarde ce dossier.`,
   },
+  VLLM_TOPIC,
   {
     id: "codes",
     aliases: ["exit", "codes-de-sortie", "sortie"],
@@ -201,9 +203,13 @@ function topicHelp(t: (typeof TOPICS)[number]) {
   print(c.bold(t.title));
   print();
   for (const para of t.text.split("\n\n")) {
-    // Lists (aligned columns) are printed as is; paragraphs are wrapped.
-    if (/^ {2}|^\S+ {2,}/m.test(para)) print(para.split("\n").map((l) => (width(l) > COLS() ? wrap(l, COLS(), "") : l)).join("\n"));
-    else print(wrap(para, COLS()));
+    // Indented lines are commands (folded with shell continuations), aligned lists are kept, the rest is wrapped.
+    const lines = para.split("\n").flatMap((l) => {
+      if (/^ {2}\S/.test(l)) return width(l) <= COLS() ? [l] : shellLines(l.trim(), COLS(), "  ");
+      if (/^\S+ {2,}/.test(l) && width(l) <= COLS()) return [l];
+      return wrap(l, COLS()).split("\n");
+    });
+    print(lines.join("\n"));
     print();
   }
 }

@@ -84,7 +84,9 @@ export function wrap(text: string, cols = 80, indent = "") {
     const lead = para.match(/^\s*/)![0];
     let line = indent + lead;
     let empty = true;
-    for (const word of para.trim().split(/\s+/)) {
+    // French punctuation stays with the word before it (no line starting with ":" or "»").
+    const glued = para.trim().replace(/ ([:;?!»])/g, "\u00a0$1").replace(/« /g, "«\u00a0");
+    for (const word of glued.split(/[ \t]+/)) {
       if (!empty && width(line) + 1 + width(word) > cols) {
         lines.push(line);
         line = indent + lead + word;

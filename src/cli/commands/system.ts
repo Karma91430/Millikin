@@ -19,6 +19,7 @@ export function version() {
 }
 
 const SECRET = new Set(["proxy_key"]);
+const VLLM_DEFAULT_URL = "http://127.0.0.1:8000/v1";
 const mask = (k: string, v: string) => (SECRET.has(k) && v ? "••••••••" : v);
 
 async function settingsList(ctx: Ctx) {
@@ -157,19 +158,33 @@ async function doctor(ctx: Ctx) {
       add("Verrous", null, `${running} exécution(s) en cours ailleurs${stale ? `, ${stale} verrou(s) périmé(s) (repris automatiquement)` : ""}`);
     }
     const providers = (await ctx.backend.list("providers")).filter((p) => p.enabled);
-    let anyOk = false;
+    const reachable = new Map<string, boolean>();
     for (const p of providers) {
       const r = await ctx.backend.testProvider(p.id).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e), detail: "" }));
-      anyOk ||= r.ok;
+      reachable.set(String(p.slug), r.ok);
       add(`Fournisseur ${p.slug}`, r.ok, r.ok ? (r.detail ?? "") : (r.error ?? ""));
     }
     if (!providers.length) add("Fournisseurs", false, "aucun fournisseur actif", true);
-    else if (!anyOk) add("Fournisseurs", false, "aucun fournisseur joignable", true);
+    else if (![...reachable.values()].some(Boolean)) add("Fournisseurs", false, "aucun fournisseur joignable", true);
     const refs = await ctx.backend.modelRefs();
-    add("Modèle par défaut", refs.some((m) => m.ref === s.default_model), s.default_model + (refs.some((m) => m.ref === s.default_model) ? "" : " — introuvable (millikin models default <modèle>)"), true);
-    add("Modèle d'embedding", refs.some((m) => m.ref === s.embedding_model), s.embedding_model + (refs.some((m) => m.ref === s.embedding_model) ? "" : " — introuvable (bases de connaissances indisponibles)"));
+    // A default model is usable when its provider answers and serves it.
+    const usable = (ref: string) => {
+      const slug = ref.split("/")[0];
+      if (!reachable.has(slug)) return `fournisseur « ${slug} » absent ou désactivé`;
+      if (!reachable.get(slug)) return `fournisseur « ${slug} » injoignable`;
+      return refs.some((m) => m.ref === ref) ? "" : "modèle introuvable chez son fournisseur";
+    };
+    const chatIssue = usable(s.default_model);
+    const embedIssue = usable(s.embedding_model);
+    add("Modèle par défaut", !chatIssue, s.default_model + (chatIssue ? ` — ${chatIssue} (millikin models default <modèle> ou millikin setup vllm)` : ""), true);
+    add("Modèle d'embedding", !embedIssue, s.embedding_model + (embedIssue ? ` — ${embedIssue} : bases de connaissances (RAG) indisponibles` : ""));
     const h = (await ctx.backend.health()) as { checks: Record<string, { ok: boolean; detail: string }> };
-    add("Ollama", h.checks.ollama.ok, h.checks.ollama.detail);
+    add("Ollama", h.checks.ollama.ok ? true : null, h.checks.ollama.detail);
+    // A GPU machine without Ollama: suggest the vLLM server answering on its usual port (never configured silently).
+    if (!h.checks.ollama.ok && ctx.backend.mode === "local" && !providers.some((p) => p.type === "openai" && String(p.base_url).includes(":8000"))) {
+      const vllm = await fetch(`${VLLM_DEFAULT_URL}/models`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
+      if (vllm) add("vLLM", null, `un serveur compatible OpenAI répond sur ${VLLM_DEFAULT_URL} : millikin setup vllm --url ${VLLM_DEFAULT_URL}`);
+    }
     add("SearXNG (option)", h.checks.searxng.ok ? true : null, h.checks.searxng.ok ? h.checks.searxng.detail : `injoignable (${s.searxng_url}) — recherche web ${h.checks.fallback.ok ? "par DuckDuckGo en secours" : "indisponible"}`);
     for (const k of ["node", "python", "git"]) add(`Outil ${k}`, h.checks[k].ok ? true : null, h.checks[k].detail);
   } catch (e) {
