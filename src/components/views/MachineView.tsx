@@ -1,12 +1,13 @@
 "use client";
 
-import { Brain, CheckCircle2, Code2, Cpu, Database, Eye, Feather, Gauge, Hammer, HardDrive, Loader2, MemoryStick, MessageSquare, Play, RefreshCw, ShieldCheck, Star, TriangleAlert, XCircle, Zap } from "lucide-react";
-import { useState } from "react";
+import { Brain, CheckCircle2, ChevronLeft, ChevronRight, Code2, Cpu, Database, Eye, Feather, Gauge, Hammer, HardDrive, Loader2, MemoryStick, MessageSquare, Play, RefreshCw, Search, ShieldCheck, Star, TriangleAlert, XCircle, Zap } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useT } from "@/i18n";
 import type { Hardware } from "@/lib/machine";
-import { filterLibrary, ROLES, type Assessment, type LibraryModel, type LibrarySort, type MissingModel, type Role, type RoleRecommendation, type Use } from "@/lib/modelLibrary";
+import type { CatalogInfo, CatalogSyncJob } from "@/lib/modelCatalog";
+import { commandsFor, ROLES, type Assessment, type Backend, type Cap, type LibraryFacets, type LibraryModel, type LibraryPage, type LibrarySort, type MissingModel, type Role, type RoleRecommendation, type SourceKind, type Use } from "@/lib/modelLibrary";
 import { api, useData } from "../api";
-import { Badge, Button, cx, ErrorNote, PageHeader } from "../ui";
+import { Badge, Button, cx, ErrorNote, Input, PageHeader, Select } from "../ui";
 
 type MachineInfo = {
   hardware: Hardware;
@@ -18,7 +19,9 @@ type MachineInfo = {
   measured: Record<string, number>;
   roles: RoleRecommendation[];
   missing: MissingModel[];
+  catalog: CatalogInfo;
 };
+type LibraryResponse = LibraryPage<LibraryModel> & { facets: LibraryFacets; modelMemoryGB: number; catalog: CatalogInfo };
 type Bench = { tokensPerSec?: number; promptTokensPerSec?: number; loadSec?: number; error?: string };
 
 const USES: Record<Use, { label: string; hint: string; icon: typeof Brain }> = {
@@ -37,9 +40,24 @@ const ROLE_INFO: Record<Role, { label: string; hint: string; icon: typeof Brain 
 };
 const SORTS: { id: LibrarySort; label: string }[] = [
   { id: "quality", label: "Qualité" },
-  { id: "speed", label: "Vitesse" },
+  { id: "popularity", label: "Popularité" },
+  { id: "recent", label: "Récence" },
   { id: "size", label: "Taille" },
+  { id: "speed", label: "Vitesse" },
 ];
+const BACKEND_LABEL: Record<Backend, string> = { ollama: "Ollama", vllm: "vLLM", llamacpp: "llama.cpp" };
+const CAPS: { id: Cap; label: string }[] = [
+  { id: "tools", label: "outils" },
+  { id: "thinking", label: "réflexion" },
+  { id: "vision", label: "images" },
+];
+// Parameter ranges (billions, all parameters for MoE): "min-max", empty bound = open.
+const PARAM_RANGES = ["", "0-4", "4-15", "15-40", "40-150", "150-"];
+// Memory budgets to judge against, besides this machine: one or several NVIDIA GPUs (80 GB each), a DGX node (8 × 80 or 8 × 141 GB).
+const BUDGETS = [24, 48, 80, 160, 320, 640, 1128];
+const PAGE_SIZE = 40;
+/** The Ollama tag of a model, if it has one (what `ollama pull` and the default model need). */
+const ollamaTag = (m: LibraryModel) => (m.sources ? m.sources.find((s) => s.kind === "ollama")?.tag : m.name);
 // Status colours carry an icon and a label too, never colour alone.
 const FIT = {
   smooth: { label: "Fluide", color: "#10b981", icon: CheckCircle2 },
@@ -86,12 +104,10 @@ function Stat({ icon: Icon, label, value, sub }: { icon: typeof Cpu; label: stri
 
 export function MachineView({ onChange }: { onChange: () => void }) {
   const { t, lang } = useT();
-  const info = useData<MachineInfo>("/api/machine");
-  const [useFilter, setUseFilter] = useState<Use | null>(null);
-  const [roleFilter, setRoleFilter] = useState<Role | null>(null);
-  const [fitsOnly, setFitsOnly] = useState(false);
-  const [installedOnly, setInstalledOnly] = useState(false);
-  const [sort, setSort] = useState<LibrarySort>("quality");
+  // Picks by role for Ollama (this machine) or for vLLM (Hugging Face weights on NVIDIA GPUs).
+  const [roleBackend, setRoleBackend] = useState<"" | "vllm">("");
+  const info = useData<MachineInfo>(`/api/machine${roleBackend ? `?backend=${roleBackend}` : ""}`);
+  const [libTick, setLibTick] = useState(0);
   const [pulling, setPulling] = useState<{ model: string; pct?: number; status: string } | null>(null);
   const [bench, setBench] = useState<Record<string, Bench | "running">>({});
   const [error, setError] = useState<string>();
@@ -129,6 +145,7 @@ export function MachineView({ onChange }: { onChange: () => void }) {
       if (!ok) throw new Error(t("Téléchargement interrompu avant la fin"));
       setNotice(t("{model} est installé.", { model }));
       info.reload();
+      setLibTick((n) => n + 1);
       onChange();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -160,12 +177,15 @@ export function MachineView({ onChange }: { onChange: () => void }) {
     }
   }
 
-  function actions(m: Assessment, kind: "chat" | "embedding") {
-    const isDefault = kind === "chat" ? d?.defaults.chat === m.name : d?.defaults.embedding === m.name;
+  function actions(m: LibraryModel, kind: "chat" | "embedding") {
+    const tag = ollamaTag(m);
+    // Without an Ollama tag (vLLM weights only), the row shows the hf-models commands instead.
+    if (!tag) return null;
+    const isDefault = kind === "chat" ? d?.defaults.chat === tag : d?.defaults.embedding === tag;
     if (!m.installed)
       return (
-        <Button size="sm" onClick={() => install(m.name)} disabled={!!pulling || m.fit === "too_big"} title={m.fit === "too_big" ? t("Trop lourd pour cette machine") : undefined}>
-          {pulling?.model === m.name ? (
+        <Button size="sm" onClick={() => install(tag)} disabled={!!pulling || m.fit === "too_big"} title={m.fit === "too_big" ? t("Trop lourd pour cette machine") : undefined}>
+          {pulling?.model === tag ? (
             <>
               <Loader2 size={12} className="animate-spin" /> {pulling.pct !== undefined ? `${pulling.pct} %` : "…"}
             </>
@@ -177,26 +197,12 @@ export function MachineView({ onChange }: { onChange: () => void }) {
     return isDefault ? (
       <Badge color="#7c6cf6">{t("par défaut")}</Badge>
     ) : (
-      <Button size="sm" variant="soft" onClick={() => makeDefault(m.name, kind)}>
+      <Button size="sm" variant="soft" onClick={() => makeDefault(tag, kind)}>
         {t("Utiliser par défaut")}
       </Button>
     );
   }
 
-  const catalog = filterLibrary(d?.models ?? [], { profile: useFilter ?? undefined, role: roleFilter ?? undefined, fits: fitsOnly || undefined, installed: installedOnly || undefined, sort });
-  const chip = (on: boolean) => cx("rounded-full border px-2.5 py-1 text-xs", on ? "border-accent bg-accent/15" : "border-line text-fg-muted hover:text-fg");
-  const paramsText = (m: LibraryModel) => (m.totalParams ? t("{total}B ({active}B actifs)", { total: m.totalParams, active: m.params }) : `${m.params}B`);
-  const speed = (m: LibraryModel) =>
-    m.tokensPerSec === undefined ? (
-      "—"
-    ) : m.speedSource === "measured" ? (
-      <span title={t("Mesuré sur cette machine (estimation : ≈ {n} tok/s)", { n: m.estimatedTokensPerSec ?? "—" })}>
-        <b className="text-emerald-400">{m.tokensPerSec} tok/s</b> <span className="text-fg-subtle">{t("mesuré")}</span>
-      </span>
-    ) : (
-      `≈ ${m.tokensPerSec} tok/s`
-    );
-  const maxNeed = Math.max(hw?.modelMemoryGB ?? 1, ...(d?.models ?? []).map((m) => m.needGB));
   const caps = (m: Assessment) => [m.tools && t("outils"), m.thinking && t("réflexion"), m.vision && t("images"), m.uses.includes("embedding") && "embeddings"].filter(Boolean).join(" · ");
 
   return (
@@ -384,7 +390,16 @@ export function MachineView({ onChange }: { onChange: () => void }) {
             {/* model library */}
             <section>
               <h2 className="text-sm font-semibold">{t("Bibliothèque de modèles")}</h2>
-              <p className="mb-3 text-xs text-fg-muted">{t("Modèles Ollama classés par profil, qualité et taille, jugés pour cette machine, avec les rôles qu'ils tiennent bien dans Millikin.")}</p>
+              <p className="mb-3 text-xs text-fg-muted">{t("Modèles open-weight d'Ollama et de Hugging Face classés par profil, qualité et taille, jugés pour cette machine, avec les rôles qu'ils tiennent bien dans Millikin.")}</p>
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <span className="mr-1 text-xs text-fg-subtle">{t("Conseils par rôle pour")}</span>
+                <button onClick={() => setRoleBackend("")} className={chip(!roleBackend)}>
+                  {t("Ollama (cette machine)")}
+                </button>
+                <button onClick={() => setRoleBackend("vllm")} className={chip(roleBackend === "vllm")}>
+                  {t("vLLM (GPU NVIDIA)")}
+                </button>
+              </div>
 
               {/* best model per Millikin role */}
               <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-4">
@@ -404,7 +419,10 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm font-semibold">{best.name}</span>
                           <FitBadge fit={best.fit} />
-                          <span className="ml-auto">{actions(best, r.role === "embedding" ? "embedding" : "chat")}</span>
+                          {r.best?.estimated && <Badge>{t("estimé")}</Badge>}
+                          <span className="ml-auto">
+                            {roleBackend === "vllm" && best.sources?.[0] ? <span className="font-mono text-[10px] text-fg-subtle select-all">{commandsFor(best.sources[0]).at(-1)}</span> : actions(best, r.role === "embedding" ? "embedding" : "chat")}
+                          </span>
                         </div>
                       ) : (
                         <div className="text-xs text-fg-subtle">{t("Aucun modèle de ce rôle ne tient confortablement dans la mémoire disponible.")}</div>
@@ -434,7 +452,7 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                 <div className="mb-4 rounded-lg border border-line bg-surface-1 px-3 py-2 text-xs text-fg-muted">
                   <span className="mr-2">{t("Conseillés mais pas installés ({size} à télécharger) :", { size: gb(d.missing.reduce((n, m) => n + m.sizeGB, 0)) })}</span>
                   {d.missing.map((m) => (
-                    <span key={m.name} className="mr-3 inline-flex items-center gap-1">
+                    <span key={m.name} className="mr-3 inline-flex items-center gap-1" title={m.pull}>
                       <span className="font-mono text-fg">{m.name}</span>
                       <span className="text-fg-subtle">({gb(m.sizeGB)})</span>
                     </span>
@@ -442,120 +460,347 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                 </div>
               )}
 
-              {/* filters */}
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-xs text-fg-subtle">{t("Profil")}</span>
-                <button onClick={() => setUseFilter(null)} className={chip(!useFilter)}>
-                  {t("Tous")}
-                </button>
-                {(Object.keys(USES) as Use[]).map((u) => (
-                  <button key={u} onClick={() => setUseFilter(useFilter === u ? null : u)} className={chip(useFilter === u)}>
-                    {t(USES[u].label)}
-                  </button>
-                ))}
-              </div>
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <span className="mr-1 text-xs text-fg-subtle">{t("Rôle")}</span>
-                <button onClick={() => setRoleFilter(null)} className={chip(!roleFilter)}>
-                  {t("Tous")}
-                </button>
-                {ROLES.map((r) => (
-                  <button key={r} onClick={() => setRoleFilter(roleFilter === r ? null : r)} className={chip(roleFilter === r)}>
-                    {t(ROLE_INFO[r].label)}
-                  </button>
-                ))}
-                <label className="ml-2 flex items-center gap-2 text-xs text-fg-muted">
-                  <input type="checkbox" checked={fitsOnly} onChange={(e) => setFitsOnly(e.target.checked)} className="accent-[var(--accent)]" />
-                  {t("Tient sur ma machine")}
-                </label>
-                <label className="flex items-center gap-2 text-xs text-fg-muted">
-                  <input type="checkbox" checked={installedOnly} onChange={(e) => setInstalledOnly(e.target.checked)} className="accent-[var(--accent)]" />
-                  {t("Installés seulement")}
-                </label>
-                <span className="ml-auto flex items-center gap-1 text-xs text-fg-subtle">
-                  {t("Trier par")}
-                  {SORTS.map((o) => (
-                    <button key={o.id} onClick={() => setSort(o.id)} className={chip(sort === o.id)}>
-                      {t(o.label)}
-                    </button>
-                  ))}
-                </span>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-line">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-line bg-surface-1 text-left text-xs text-fg-muted">
-                      <th className="px-4 py-2 font-medium">{t("Modèle")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Qualité")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Taille")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Mémoire nécessaire")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Verdict")}</th>
-                      <th className="px-4 py-2 text-right font-medium">{t("Débit")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Capacités")}</th>
-                      <th className="px-4 py-2 font-medium">{t("Rôles conseillés")}</th>
-                      <th className="px-4 py-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {catalog.map((m) => (
-                      <tr key={m.name} className="border-b border-line last:border-0">
-                        <td className="px-4 py-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-sm">{m.name}</span>
-                            {m.installed && <Badge>{t("installé")}</Badge>}
-                          </div>
-                          <div className="text-[11px] text-fg-subtle">{t(m.note)}</div>
-                          {!m.installed && <div className="font-mono text-[10px] text-fg-subtle">ollama pull {m.name}</div>}
-                        </td>
-                        <td className="px-4 py-2">
-                          <TierMeter tier={m.tier} />
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2 text-xs">
-                          <div>{gb(m.sizeGB)}</div>
-                          <div className="text-[11px] text-fg-subtle">
-                            {paramsText(m)} · {m.quant} · {t("contexte {n}K", { n: m.ctx })}
-                          </div>
-                        </td>
-                        <td className="w-56 px-4 py-2">
-                          {/* need vs the memory available for models (dashed marker) */}
-                          <div className="relative h-2 rounded-full bg-surface-3">
-                            <div className="h-2 rounded-full" style={{ width: `${Math.min(100, (m.needGB / maxNeed) * 100)}%`, background: FIT[m.fit].color }} />
-                            <div className="absolute -top-1 h-4 border-l-2 border-dashed border-fg-muted" style={{ left: `${(hw.modelMemoryGB / maxNeed) * 100}%` }} title={t("Mémoire disponible")} />
-                          </div>
-                          <div className="mt-1 text-[11px] text-fg-subtle">
-                            {gb(m.needGB)} / {gb(hw.modelMemoryGB)}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2">
-                          <FitBadge fit={m.fit} />
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-2 text-right text-xs tabular-nums">{speed(m)}</td>
-                        <td className="px-4 py-2 text-[11px] text-fg-muted">{caps(m) || "—"}</td>
-                        <td className="px-4 py-2">
-                          <div className="flex flex-wrap gap-1">{m.roles.length ? m.roles.map((r) => <Badge key={r}>{t(ROLE_INFO[r].label)}</Badge>) : <span className="text-[11px] text-fg-subtle">—</span>}</div>
-                        </td>
-                        <td className="px-4 py-2 text-right">{actions(m, m.uses.includes("embedding") ? "embedding" : "chat")}</td>
-                      </tr>
-                    ))}
-                    {catalog.length === 0 && (
-                      <tr>
-                        <td colSpan={9} className="px-4 py-6 text-center text-xs text-fg-subtle">
-                          {t("Aucun modèle ne correspond à ces filtres.")}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <p className="mt-2 text-[11px] text-fg-subtle">
-                {t("Estimations : poids du modèle (quantification par défaut ≈ Q4) + cache de contexte. La vitesse dépend de la bande passante mémoire ; le test réel ci-dessus fait foi.")}{" "}
-                {t("Qualité : niveau de 1 (tri, réponses courtes) à 5 (meilleurs modèles locaux), d'après la génération, la taille et les bancs d'essai publiés.")}
-              </p>
+              <LibraryBrowser hw={hw} gb={gb} actions={actions} refresh={libTick} onCatalogChange={info.reload} />
             </section>
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+const chip = (on: boolean) => cx("rounded-full border px-2.5 py-1 text-xs", on ? "border-accent bg-accent/15" : "border-line text-fg-muted hover:text-fg");
+const COMMERCIAL = { yes: { label: "usage commercial", color: "#10b981" }, terms: { label: "commercial sous conditions", color: "#f59e0b" }, no: { label: "non commercial", color: "#ef4444" } } as const;
+
+/**
+ * The whole model library (curated core + extended catalogue), searched, filtered, sorted and paged by the server
+ * (/api/machine/library), with the commands to get each model from each source.
+ */
+function LibraryBrowser({ hw, gb, actions, refresh, onCatalogChange }: { hw: Hardware; gb: (n: number) => string; actions: (m: LibraryModel, kind: "chat" | "embedding") => ReactNode; refresh: number; onCatalogChange: () => void }) {
+  const { t, lang } = useT();
+  const [text, setText] = useState("");
+  const [q, setQ] = useState("");
+  const [source, setSource] = useState<SourceKind | "">("");
+  const [backend, setBackend] = useState<Backend | "">("");
+  const [publisher, setPublisher] = useState("");
+  const [profile, setProfile] = useState<Use | "">("");
+  const [role, setRole] = useState<Role | "">("");
+  const [caps, setCaps] = useState<Cap[]>([]);
+  const [params, setParams] = useState("");
+  const [curated, setCurated] = useState<"" | "1" | "0">("");
+  const [commercial, setCommercial] = useState(false);
+  const [fitsOnly, setFitsOnly] = useState(false);
+  const [installedOnly, setInstalledOnly] = useState(false);
+  const [memGB, setMemGB] = useState(0);
+  const [sort, setSort] = useState<LibrarySort>("quality");
+  const [page, setPage] = useState(1);
+  const [sync, setSync] = useState<CatalogSyncJob>();
+  const [syncError, setSyncError] = useState<string>();
+
+  // Search as one types, without a request per keystroke.
+  useEffect(() => {
+    const timer = setTimeout(() => setQ(text.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [text]);
+  const [minP, maxP] = params.split("-");
+  const query = new URLSearchParams(
+    Object.entries({ q, source, backend, publisher, profile, role, caps: caps.join(","), minParams: minP ?? "", maxParams: maxP ?? "", curated, commercial: commercial ? "1" : "", fits: fitsOnly ? "1" : "", installed: installedOnly ? "1" : "", memGB: memGB ? String(memGB) : "", sort, page: String(page), pageSize: String(PAGE_SIZE), r: String(refresh) }).filter(([, v]) => v !== ""),
+  );
+  const lib = useData<LibraryResponse>(`/api/machine/library?${query}`);
+  const data = lib.data;
+  // Any filter change goes back to the first page.
+  const set = <T,>(setter: (v: T) => void) => (v: T) => {
+    setter(v);
+    setPage(1);
+  };
+
+  // While a resync runs, follow its progress; reload the library when it ends.
+  const reloadLib = lib.reload;
+  useEffect(() => {
+    if (!sync?.running) return;
+    const timer = setInterval(async () => {
+      const r = await api<{ sync: CatalogSyncJob }>("/api/machine/catalog").catch(() => undefined);
+      if (!r) return;
+      setSync(r.sync);
+      if (!r.sync.running) {
+        reloadLib();
+        onCatalogChange();
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [sync?.running, reloadLib, onCatalogChange]);
+
+  async function resync() {
+    setSyncError(undefined);
+    try {
+      setSync((await api<{ sync: CatalogSyncJob }>("/api/machine/catalog", { method: "POST" })).sync);
+    } catch (e) {
+      setSyncError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  const budget = data?.modelMemoryGB ?? hw.modelMemoryGB;
+  const items = data?.items ?? [];
+  const maxNeed = Math.max(budget, ...items.map((m) => m.needGB));
+  const info = data?.catalog;
+  const date = (iso?: string) => (iso ? new Date(iso).toLocaleDateString(lang === "en" ? "en-GB" : "fr-FR") : "—");
+  const paramsText = (m: LibraryModel) => (m.totalParams ? t("{total}B ({active}B actifs)", { total: m.totalParams, active: m.params }) : `${m.params}B`);
+  const capsText = (m: Assessment) => [m.tools && t("outils"), m.thinking && t("réflexion"), m.vision && t("images"), m.uses.includes("embedding") && "embeddings"].filter(Boolean).join(" · ");
+  const speed = (m: LibraryModel) =>
+    m.tokensPerSec === undefined || memGB ? (
+      "—"
+    ) : m.speedSource === "measured" ? (
+      <span title={t("Mesuré sur cette machine (estimation : ≈ {n} tok/s)", { n: m.estimatedTokensPerSec ?? "—" })}>
+        <b className="text-emerald-400">{m.tokensPerSec} tok/s</b> <span className="text-fg-subtle">{t("mesuré")}</span>
+      </span>
+    ) : (
+      `≈ ${m.tokensPerSec} tok/s`
+    );
+  const select = "h-8 w-auto py-0 text-xs";
+
+  return (
+    <>
+      {/* catalogue origin and resync */}
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface-1 px-3 py-2 text-xs text-fg-muted">
+        <Database size={14} className="text-accent" />
+        {info && (
+          <span>
+            {t("Catalogue : {n} modèles dont {c} vérifiés", { n: info.total, c: info.curated })}
+            {info.counts.ollama !== undefined && ` · Ollama ${info.counts.ollama} · Hugging Face ${info.counts.huggingface}`}
+            {" · "}
+            {info.origin === "synced" ? t("mis à jour le {d}", { d: date(info.generatedAt) }) : info.origin === "snapshot" ? t("instantané du {d}", { d: date(info.generatedAt) }) : t("noyau vérifié seulement")}
+          </span>
+        )}
+        <span className="ml-auto flex items-center gap-2">
+          {sync?.running && (
+            <span className="flex items-center gap-1.5">
+              <Loader2 size={13} className="animate-spin" /> {sync.progress[sync.progress.length - 1] ?? t("Mise à jour…")}
+            </span>
+          )}
+          {!sync?.running && sync?.result && <span className="text-emerald-400">{t("{n} modèles synchronisés", { n: sync.result.models })}</span>}
+          {!sync?.running && (sync?.error || syncError) && <span className="text-red-400">{sync?.error || syncError}</span>}
+          <Button size="sm" onClick={resync} disabled={sync?.running} title={t("Relit les métadonnées publiques (Hugging Face, ollama.com, vLLM) ; aucun poids n'est téléchargé. Quelques minutes.")}>
+            <RefreshCw size={12} /> {t("Mettre à jour le catalogue")}
+          </Button>
+        </span>
+      </div>
+
+      {/* filters */}
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <div className="relative w-full max-w-sm">
+          <Search size={14} className="absolute top-2.5 left-2.5 text-fg-subtle" />
+          <Input value={text} onChange={(e) => (setText(e.target.value), setPage(1))} placeholder={t("Rechercher : nom, famille, éditeur, dépôt…")} className="h-8 pl-8 text-xs" />
+        </div>
+        <Select value={source} onChange={(e) => set(setSource)(e.target.value as SourceKind | "")} className={select} aria-label={t("Source")}>
+          <option value="">{t("Toutes les sources")}</option>
+          <option value="ollama">Ollama</option>
+          <option value="huggingface">Hugging Face</option>
+        </Select>
+        <Select value={backend} onChange={(e) => set(setBackend)(e.target.value as Backend | "")} className={select} aria-label={t("Moteur")}>
+          <option value="">{t("Tous les moteurs")}</option>
+          {(Object.keys(BACKEND_LABEL) as Backend[]).map((b) => (
+            <option key={b} value={b}>
+              {BACKEND_LABEL[b]} ({data?.facets.backends[b] ?? "…"})
+            </option>
+          ))}
+        </Select>
+        <Select value={publisher} onChange={(e) => set(setPublisher)(e.target.value)} className={select} aria-label={t("Éditeur")}>
+          <option value="">{t("Tous les éditeurs")}</option>
+          {(data?.facets.publishers ?? []).map(([p, n]) => (
+            <option key={p} value={p}>
+              {p} ({n})
+            </option>
+          ))}
+        </Select>
+        <Select value={params} onChange={(e) => set(setParams)(e.target.value)} className={select} aria-label={t("Paramètres")}>
+          {PARAM_RANGES.map((r) => (
+            <option key={r} value={r}>
+              {r === "" ? t("Toutes les tailles") : r.endsWith("-") ? t("plus de {n}B", { n: r.slice(0, -1) }) : r.startsWith("0-") ? t("jusqu'à {n}B", { n: r.slice(2) }) : `${r.replace("-", "–")}B`}
+            </option>
+          ))}
+        </Select>
+        <Select value={curated} onChange={(e) => set(setCurated)(e.target.value as "" | "1" | "0")} className={select} aria-label={t("Niveau")}>
+          <option value="">{t("Vérifiés et estimés")}</option>
+          <option value="1">{t("Vérifiés seulement")}</option>
+          <option value="0">{t("Estimés seulement")}</option>
+        </Select>
+        <Select value={memGB} onChange={(e) => set(setMemGB)(Number(e.target.value))} className={select} aria-label={t("Juger pour")} title={t("Mémoire avec laquelle juger les modèles : cette machine, ou un serveur GPU (vLLM) joint d'ici")}>
+          <option value={0}>{t("Juger pour cette machine ({n})", { n: gb(hw.modelMemoryGB) })}</option>
+          {BUDGETS.map((g) => (
+            <option key={g} value={g}>
+              {t("Juger pour {n} de mémoire GPU", { n: gb(g) })}
+            </option>
+          ))}
+        </Select>
+      </div>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="mr-1 text-xs text-fg-subtle">{t("Profil")}</span>
+        <button onClick={() => set(setProfile)("")} className={chip(!profile)}>
+          {t("Tous")}
+        </button>
+        {(Object.keys(USES) as Use[]).map((u) => (
+          <button key={u} onClick={() => set(setProfile)(profile === u ? "" : u)} className={chip(profile === u)}>
+            {t(USES[u].label)}
+          </button>
+        ))}
+        <span className="mr-1 ml-3 text-xs text-fg-subtle">{t("Capacités")}</span>
+        {CAPS.map((c) => (
+          <button key={c.id} onClick={() => set(setCaps)(caps.includes(c.id) ? caps.filter((x) => x !== c.id) : [...caps, c.id])} className={chip(caps.includes(c.id))}>
+            {t(c.label)}
+          </button>
+        ))}
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <span className="mr-1 text-xs text-fg-subtle">{t("Rôle")}</span>
+        <button onClick={() => set(setRole)("")} className={chip(!role)}>
+          {t("Tous")}
+        </button>
+        {ROLES.map((r) => (
+          <button key={r} onClick={() => set(setRole)(role === r ? "" : r)} className={chip(role === r)}>
+            {t(ROLE_INFO[r].label)}
+          </button>
+        ))}
+        <label className="ml-2 flex items-center gap-2 text-xs text-fg-muted">
+          <input type="checkbox" checked={fitsOnly} onChange={(e) => set(setFitsOnly)(e.target.checked)} className="accent-[var(--accent)]" />
+          {memGB ? t("Tient dans {n}", { n: gb(memGB) }) : t("Tient sur ma machine")}
+        </label>
+        <label className="flex items-center gap-2 text-xs text-fg-muted">
+          <input type="checkbox" checked={installedOnly} onChange={(e) => set(setInstalledOnly)(e.target.checked)} className="accent-[var(--accent)]" />
+          {t("Installés seulement")}
+        </label>
+        <label className="flex items-center gap-2 text-xs text-fg-muted">
+          <input type="checkbox" checked={commercial} onChange={(e) => set(setCommercial)(e.target.checked)} className="accent-[var(--accent)]" />
+          {t("Usage commercial permis")}
+        </label>
+        <span className="ml-auto flex flex-wrap items-center gap-1 text-xs text-fg-subtle">
+          {t("Trier par")}
+          {SORTS.map((o) => (
+            <button key={o.id} onClick={() => set(setSort)(o.id)} className={chip(sort === o.id)}>
+              {t(o.label)}
+            </button>
+          ))}
+        </span>
+      </div>
+
+      <ErrorNote>{lib.error}</ErrorNote>
+      <div className="overflow-x-auto rounded-xl border border-line">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-line bg-surface-1 text-left text-xs text-fg-muted">
+              <th className="px-4 py-2 font-medium">{t("Modèle")}</th>
+              <th className="px-4 py-2 font-medium">{t("Qualité")}</th>
+              <th className="px-4 py-2 font-medium">{t("Taille")}</th>
+              <th className="px-4 py-2 font-medium">{t("Mémoire nécessaire")}</th>
+              <th className="px-4 py-2 font-medium">{t("Verdict")}</th>
+              <th className="px-4 py-2 text-right font-medium">{t("Débit")}</th>
+              <th className="px-4 py-2 font-medium">{t("Capacités")}</th>
+              <th className="px-4 py-2 font-medium">{t("Rôles conseillés")}</th>
+              <th className="px-4 py-2" />
+            </tr>
+          </thead>
+          <tbody className={cx(!data && "opacity-50")}>
+            {items.map((m) => (
+              <tr key={m.name} className="border-b border-line align-top last:border-0">
+                <td className="max-w-md px-4 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono text-sm break-all">{m.name}</span>
+                    {m.installed && <Badge>{t("installé")}</Badge>}
+                    {m.gated && <Badge color="#f59e0b">{t("accès sur demande")}</Badge>}
+                    {m.commercial && <Badge color={COMMERCIAL[m.commercial].color}>{t(COMMERCIAL[m.commercial].label)}</Badge>}
+                  </div>
+                  <div className="text-[11px] text-fg-subtle">
+                    {[m.publisher, m.license, m.released && t("du {d}", { d: date(m.released) }), m.backends.map((b) => BACKEND_LABEL[b]).join(" · ")].filter(Boolean).join(" · ")}
+                  </div>
+                  {m.note && <div className="text-[11px] text-fg-muted">{t(m.note)}</div>}
+                  <details className="mt-0.5 text-[11px] text-fg-subtle">
+                    <summary className="cursor-pointer select-none">{t("Sources et commandes ({n})", { n: m.sources?.length ?? 1 })}</summary>
+                    <ul className="mt-1 flex flex-col gap-1.5">
+                      {(m.sources ?? []).map((s) => (
+                        <li key={s.kind === "ollama" ? s.tag : s.repo}>
+                          <div>
+                            <span className="font-medium text-fg-muted">{s.kind === "ollama" ? "Ollama" : "Hugging Face"}</span> <span className="font-mono">{s.kind === "ollama" ? s.tag : s.repo}</span>
+                            {" · "}
+                            {s.kind === "ollama" ? (s.quant ?? "Q4_K_M") : s.format.toUpperCase()}
+                            {s.sizeGB ? ` · ${gb(s.sizeGB)}` : ""}
+                            {s.kind === "huggingface" && s.format !== "gguf" && ` · vLLM ${s.vllm ? "✓" : s.vllm === false ? "✗" : "?"}`}
+                            {s.kind === "huggingface" && s.format === "gguf" && " · llama.cpp / Ollama"}
+                            {s.kind === "ollama" && s.variants && ` · ${s.variants.map(([v, size]) => `${v} ${gb(size)}`).join(", ")}`}
+                          </div>
+                          {commandsFor(s).map((c) => (
+                            <div key={c} className="font-mono text-[10px] text-fg-subtle select-all">
+                              {c}
+                            </div>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </td>
+                <td className="px-4 py-2">
+                  <TierMeter tier={m.tier} />
+                  {m.estimated ? (
+                    <div className="text-[10px] text-fg-subtle" title={t("Niveau et rôles déduits de la taille, de la date et des capacités : non vérifiés")}>
+                      {t("estimé")}
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-emerald-400">{t("vérifié")}</div>
+                  )}
+                </td>
+                <td className="px-4 py-2 text-xs whitespace-nowrap">
+                  <div>{gb(m.sizeGB)}</div>
+                  <div className="text-[11px] text-fg-subtle">
+                    {paramsText(m)} · {m.quant}
+                    {m.ctx ? ` · ${t("contexte {n}K", { n: m.ctx })}` : ""}
+                  </div>
+                </td>
+                <td className="w-56 px-4 py-2">
+                  {/* need vs the memory available for models (dashed marker) */}
+                  <div className="relative h-2 rounded-full bg-surface-3">
+                    <div className="h-2 rounded-full" style={{ width: `${Math.min(100, (m.needGB / maxNeed) * 100)}%`, background: FIT[m.fit].color }} />
+                    <div className="absolute -top-1 h-4 border-l-2 border-dashed border-fg-muted" style={{ left: `${(budget / maxNeed) * 100}%` }} title={t("Mémoire disponible")} />
+                  </div>
+                  <div className="mt-1 text-[11px] text-fg-subtle">
+                    {gb(m.needGB)} / {gb(budget)}
+                  </div>
+                </td>
+                <td className="px-4 py-2">
+                  <FitBadge fit={m.fit} />
+                </td>
+                <td className="px-4 py-2 text-right text-xs whitespace-nowrap tabular-nums">{speed(m)}</td>
+                <td className="px-4 py-2 text-[11px] text-fg-muted">{capsText(m) || "—"}</td>
+                <td className="px-4 py-2">
+                  <div className="flex flex-wrap gap-1">{m.roles.length ? m.roles.map((r) => <Badge key={r}>{t(ROLE_INFO[r].label)}</Badge>) : <span className="text-[11px] text-fg-subtle">—</span>}</div>
+                </td>
+                <td className="px-4 py-2 text-right">{actions(m, m.uses.includes("embedding") ? "embedding" : "chat")}</td>
+              </tr>
+            ))}
+            {data && items.length === 0 && (
+              <tr>
+                <td colSpan={9} className="px-4 py-6 text-center text-xs text-fg-subtle">
+                  {t("Aucun modèle ne correspond à ces filtres.")}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {data && (
+        <div className="mt-2 flex items-center justify-end gap-2 text-xs text-fg-muted">
+          <span>{t("{n} modèle(s) · page {p} sur {pages}", { n: data.total, p: data.page, pages: data.pages })}</span>
+          <Button size="sm" variant="ghost" onClick={() => setPage(data.page - 1)} disabled={data.page <= 1} aria-label={t("Page précédente")}>
+            <ChevronLeft size={14} />
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setPage(data.page + 1)} disabled={data.page >= data.pages} aria-label={t("Page suivante")}>
+            <ChevronRight size={14} />
+          </Button>
+        </div>
+      )}
+      <p className="mt-2 text-[11px] text-fg-subtle">
+        {t("Estimations : poids du modèle (quantification par défaut ≈ Q4) + cache de contexte. La vitesse dépend de la bande passante mémoire ; le test réel ci-dessus fait foi.")}{" "}
+        {t("Qualité : niveau de 1 (tri, réponses courtes) à 5 (meilleurs modèles locaux), d'après la génération, la taille et les bancs d'essai publiés.")}{" "}
+        {t("Les modèles « estimés » viennent du catalogue étendu (Hugging Face, ollama.com) : leur niveau et leurs rôles sont déduits de la taille, de la date et des capacités, sans vérification ; les recommandations par rôle privilégient toujours les modèles vérifiés.")}{" "}
+        {t("Hugging Face : python3 scripts/hf-models/hfmodels.py download puis serve (vLLM, GPU NVIDIA) ; un dépôt GGUF s'installe dans Ollama avec ollama pull hf.co/<dépôt>.")}
+      </p>
+    </>
   );
 }

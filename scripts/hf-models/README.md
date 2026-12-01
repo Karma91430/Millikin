@@ -25,9 +25,10 @@ On a DGX, use `serve`: Millikin's teams send many requests in parallel, which is
 
 ```bash
 hfmodels.py list [--fits] [--use code]       # presets: size, GPU memory, fits on this host?
-hfmodels.py info <preset|repo> [--files]     # real size, licence, gating, suggested GPU split
+hfmodels.py list --catalog [--search qwen3] [--use embedding] [--limit 40]   # Millikin's extended catalogue
+hfmodels.py info <preset|repo> [--files]     # size, licence, architecture, precision, MoE, warnings, GPU split
 hfmodels.py download <preset|repo> [--yes]   # resumable, asks before downloading (shows the size)
-hfmodels.py serve <preset|repo> [--tp 8] [--port 8000] [--api-key KEY] [--print] [-- <vLLM args>]
+hfmodels.py serve <preset|repo> [--tp 8] [--port 8000] [--api-key KEY] [--trust-remote-code] [--print] [-- <vLLM args>]
 hfmodels.py smoke [--url http://host:8000/v1] # one request: answers? tokens/s?
 hfmodels.py gguf <preset|repo> [--quant Q4_K_M] [--ollama-name name:tag]
 ```
@@ -37,6 +38,37 @@ Any Hugging Face repo id works where a preset is expected; presets (`models.json
 Docker image when Docker and the NVIDIA container runtime are present, otherwise the `vllm` command of the
 current Python environment (`--no-docker`). It picks the tool-call parser of the model family, because
 Millikin's agents work through tool calls; override it with `--tool-parser`.
+
+`list --catalog` and `info` also read Millikin's extended catalogue (`src/lib/modelCatalog.json`, or the copy
+resynced into `$MILLIKIN_DATA_DIR` by the Machine page or `node scripts/sync-model-catalog.mjs`): for each repo,
+its other formats (FP8, NVFP4, GGUF…), whether vLLM lists its architecture, its context length.
+
+## What `info` and `serve` check
+
+- **Custom code**: a repo with `auto_map` in its config or the `custom_code` tag ships its own Python modelling
+  code. vLLM may not have the architecture natively; `serve` refuses it unless you pass `--trust-remote-code`,
+  which runs that code (read it on the model page first). `-- --model-impl transformers` may help, slower.
+  `serve` never adds `--trust-remote-code` by itself.
+- **Base models** (pretrained, not instruct/chat, e.g. `InfiX-ai/InfiX-V1-base`): no chat format and no reliable
+  tool calls, so they suit Millikin's agents poorly; `serve` starts them without a tool-call parser. Prefer the
+  instruct variant.
+
+## Embedding models (RAG with vLLM only)
+
+Millikin's knowledge bases need an embedding model. On a vLLM-only setup, serve one next to the chat model:
+
+```bash
+hfmodels.py serve qwen3-embedding-0.6b        # or qwen3-embedding-8b, bge-m3; port 8001 by default
+```
+
+Embedding presets (`"kind": "embedding"` in `models.json`) run in vLLM's pooling mode on port **8001** (the chat
+server keeps 8000), without tool-call parser. The pooling options come from vLLM's documentation for v0.34.0
+(`docs/models/pooling_models/README.md`): `--runner pooling`, plus `--convert embed` for models declared as
+causal LMs such as Qwen3-Embedding. Other vLLM versions may name them differently (older ones used
+`--task embed`): override with `--pooling-args "..."` or `VLLM_POOLING_ARGS`. `BAAI/bge-m3` is served as a
+dense model (vLLM's `XLMRobertaModel`); its sparse and ColBERT outputs need `--hf-overrides
+'{"architectures": ["BgeM3EmbeddingModel"]}'` (see the same documentation). In Millikin, add an
+"OpenAI-compatible" provider with `http://<host>:8001/v1` and pick that model as the embedding model.
 
 ## A vLLM server is already running
 
@@ -73,6 +105,11 @@ hfmodels.py serve deepseek-v3.1 --tp 8 --pp 2      # 2 nodes × 8 GPUs
 ```
 
 The weights must be at the same path on every node (shared storage, or `download` on each one).
+
+## Tests
+
+`python3 scripts/hf-models/test_hfmodels.py` checks `info`, `serve` and `list --catalog` offline, on a recorded
+Hub answer (`fixtures/`).
 
 ## Measuring
 
