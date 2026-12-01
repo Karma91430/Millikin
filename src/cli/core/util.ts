@@ -3,6 +3,7 @@ import readline from "node:readline";
 import type { Backend, Row } from "./backend";
 import { CliError, EXIT, notFound, usageError } from "./output";
 import type { Ctx } from "./registry";
+import { RemoteBackend } from "./remote";
 
 const norm = (s: string) =>
   s
@@ -32,6 +33,19 @@ export function pick<T extends Row>(rows: T[], ref: string, label: string, nameK
       );
   }
   throw notFound(`${label} introuvable : ${ref}`);
+}
+
+/**
+ * Commands whose engine functions have an API route but no Backend method: `local` runs in this process, the
+ * route answers with --server (same shape).
+ */
+export function viaApi<T>(ctx: Ctx, local: () => T | Promise<T>, method: string, url: string, body?: unknown): Promise<T> {
+  return ctx.backend instanceof RemoteBackend ? ctx.backend.json<T>(method, url, body) : Promise.resolve().then(local);
+}
+
+/** Text export of a report: `local` in this process, the route's text with --server. */
+export function textViaApi(ctx: Ctx, local: () => string | null, url: string): Promise<string | null> {
+  return ctx.backend instanceof RemoteBackend ? ctx.backend.text(url) : Promise.resolve().then(local);
 }
 
 export async function find(backend: Backend, entity: string, ref: string, label: string, nameKey = "name") {

@@ -86,9 +86,15 @@ export class RemoteBackend implements Backend {
     throw new CliError(message, EXIT.error);
   }
 
-  private async json<T>(method: string, url: string, body?: unknown): Promise<T> {
+  /** A JSON route of the API (also used by the commands whose route has no Backend method: see util.viaApi). */
+  async json<T>(method: string, url: string, body?: unknown): Promise<T> {
     const res = await this.raw(method, url, body);
     return (await res.json()) as T;
+  }
+
+  /** A text route of the API (report exports). */
+  async text(url: string): Promise<string> {
+    return (await this.raw("GET", url)).text();
   }
 
   /** Read a server-sent event stream until it ends. */
