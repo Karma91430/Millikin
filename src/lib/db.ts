@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS bench_runs (
   id TEXT PRIMARY KEY, batch TEXT NOT NULL, scenario TEXT NOT NULL, config TEXT DEFAULT '{}', status TEXT DEFAULT 'queued',
   phase TEXT DEFAULT '', started_at INTEGER, ended_at INTEGER, result TEXT, error TEXT DEFAULT '', project_id TEXT DEFAULT '', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS loadtest_runs (
+  id TEXT PRIMARY KEY, status TEXT DEFAULT 'running', options TEXT DEFAULT '{}', plan TEXT DEFAULT 'null', stages TEXT DEFAULT '[]',
+  machine TEXT DEFAULT 'null', sizes TEXT DEFAULT '[]', report TEXT DEFAULT 'null', error TEXT DEFAULT '',
+  created_at INTEGER, ended_at INTEGER);
 `;
 
 // Columns added after the first release: [table, column, definition].
