@@ -2,6 +2,8 @@
 import { commands, groups } from "./commands";
 import { c, print, width, wrap } from "./core/output";
 import { GLOBAL_OPTIONS, type CommandGroup, type CommandSpec, type OptionSpec } from "./core/registry";
+import { LOCAL_TOPIC } from "./commands/localOnly";
+import { PARALLEL_TOPIC } from "./commands/parallel";
 import { VLLM_TOPIC } from "./commands/setup";
 import { version } from "./commands/system";
 
@@ -53,6 +55,7 @@ MILLIKIN_EMAIL       E-mail pour millikin login.
 MILLIKIN_PASSWORD    Mot de passe pour millikin login (préfère --password-stdin).
 XDG_CONFIG_HOME      Dossier de configuration (sessions dans <dossier>/millikin/credentials.json, ~/.config par défaut).
 NO_COLOR             Désactive les couleurs (comme --no-color).
+MILLIKIN_LOCAL_ONLY  1 : force le mode 100 % local, impossible à désactiver depuis l'application.
 MILLIKIN_PORT        Port de npm run dev:lan / start:lan (3210 par défaut ; millikin serve --lan --port le règle).
 NEXT_DIST_DIR        Dossier de build de Next.js pour millikin serve (.next par défaut), pour faire tourner une seconde instance.`,
   },
@@ -76,6 +79,8 @@ Installer la commande millikin :
 Autre machine (ex. un Raspberry Pi ou un serveur) : le dépôt ne fournit pas d'image Docker ; installe Node 22+, clone le dépôt, npm install, npm run build, puis npm run start:lan (ou start derrière un proxy). Les données vivent dans data/ (ou MILLIKIN_DATA_DIR) : sauvegarde ce dossier.`,
   },
   VLLM_TOPIC,
+  PARALLEL_TOPIC,
+  LOCAL_TOPIC,
   {
     id: "codes",
     aliases: ["exit", "codes-de-sortie", "sortie"],
@@ -87,8 +92,8 @@ Autre machine (ex. un Raspberry Pi ou un serveur) : le dépôt ne fournit pas d'
 4    déjà en cours : verrou tenu par ce processus, un autre terminal ou le serveur web
 5    authentification requise ou refusée (--server)
 6    serveur injoignable (--server)
-7    commande sans équivalent dans ce mode (ex. serve avec --server)
-8    environnement incompatible (Node < 22, CLI non construite)
+7    commande sans équivalent dans ce mode (ex. serve avec --server), ou refusée par le mode 100 % local
+8    environnement incompatible (Node < 22, CLI non construite, mode 100 % local verrouillé par MILLIKIN_LOCAL_ONLY)
 130  interrompu (Ctrl-C)`,
   },
 ];
@@ -195,7 +200,8 @@ export function overview() {
   print(c.bold("Aide"));
   print("  millikin help <commande>   syntaxe, options et exemples (ex. help task run)");
   print("  millikin help <groupe>     les commandes d'un groupe (ex. help task)");
-  print(`  millikin help <sujet>      ${TOPICS.map((t) => t.id).join(" · ")}`);
+  const left = "  millikin help <sujet>      ";
+  print(left + wrap(TOPICS.map((t) => t.id).join(" · "), COLS() - left.length).split("\n").join("\n" + " ".repeat(left.length)));
   print("  millikin help --all        tout dérouler (aussi : millikin /help)");
 }
 
@@ -203,10 +209,11 @@ function topicHelp(t: (typeof TOPICS)[number]) {
   print(c.bold(t.title));
   print();
   for (const para of t.text.split("\n\n")) {
-    // Indented lines are commands (folded with shell continuations), aligned lists are kept, the rest is wrapped.
+    // Indented lines are commands (folded with shell continuations), aligned lists keep their hanging indent, the rest is wrapped.
     const lines = para.split("\n").flatMap((l) => {
       if (/^ {2}\S/.test(l)) return width(l) <= COLS() ? [l] : shellLines(l.trim(), COLS(), "  ");
-      if (/^\S+ {2,}/.test(l) && width(l) <= COLS()) return [l];
+      const aligned = l.match(/^\S+ {2,}/);
+      if (aligned) return width(l) <= COLS() ? [l] : wrap(l.slice(aligned[0].length), COLS() - aligned[0].length).split("\n").map((x, i) => (i ? " ".repeat(aligned[0].length) : aligned[0]) + x);
       return wrap(l, COLS()).split("\n");
     });
     print(lines.join("\n"));
@@ -248,7 +255,7 @@ export function help(words: string[]): boolean {
   }
   const cmd = commands.find((x) => x.name === q || x.aliases?.includes(q));
   // A noun shared by several commands ("task", "project"…): show them all.
-  const family = commands.filter((x) => x.name.split(" ")[0] === q || x.name.split(" ")[0] === q + "s" || x.name.split(" ")[0] + "s" === q);
+  const family = commands.filter((x) => x.name.split(" ")[0] === q || x.name.split(" ")[0] === q + "s" || x.name.split(" ")[0] + "s" === q || x.name.startsWith(q + " "));
   const group = groups.find((g) => g.id === q || g.title.toLowerCase() === q);
   if (cmd && family.length <= 1) {
     commandHelp(cmd);

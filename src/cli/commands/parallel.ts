@@ -121,6 +121,29 @@ async function parallelMax(ctx: Ctx) {
   if (!out.quiet) print(`${c.green("✓")} Agents simultanés : ${v === "auto" ? "auto (limite du fournisseur du modèle)" : v}.`);
 }
 
+export const PARALLEL_TOPIC = {
+  id: "parallel",
+  aliases: ["parallele", "parallelisme", "concurrence"],
+  title: "Parallélisme : mode, limites, balayage",
+  text: `Mode parallèle (millikin parallel on) : plusieurs agents travaillent en même temps (éventail delegate_parallel, chaînes de tâches plus larges), dans deux limites. Les agents simultanés : max_concurrent_agents (millikin parallel max <n|auto> ; auto = la limite du fournisseur du modèle par défaut). Les requêtes simultanées envoyées à chaque fournisseur : sa limite, vue par millikin parallel show. Mode désactivé : fonctionnement d'avant.
+
+D'où vient la limite d'un fournisseur, par priorité :
+  manuelle   réglée sur le fournisseur (champ max_concurrency)
+  mesurée    l'optimum d'un balayage (loadtest parallel run)
+  sondée     millikin parallel probe : 1, 2, 4… requêtes jusqu'au plafond
+  estimée    millikin parallel auto : matériel, modèle, ce qu'expose le serveur
+  défaut     selon le type (Ollama 1 à 4, vLLM local relevé par l'estimation)
+L'estimation lit OLLAMA_NUM_PARALLEL d'Ollama, ou /v1/models et /metrics de vLLM (longueur de contexte, cache KV). millikin parallel reset <fournisseur> oublie les valeurs automatiques.
+
+Balayage (millikin loadtest parallel run) : N sous-tâches indépendantes lancées avec 1, 2, 4… agents à la fois sur un même modèle, dans des projets cachés, avec vérifications. Préréglages :
+  quick      4 sous-tâches, paliers 1 et 2 (Ollama sur un portable)
+  standard   16 sous-tâches, paliers 1 à 16 (un bon GPU)
+  dgx        32 sous-tâches, paliers 1 à 64 (vLLM sur une VM GPU)
+Les paliers au-delà de N ou de la limite du fournisseur sont ignorés : sonde d'abord, ou relève la limite. Mode direct (défaut) : Millikin lance l'éventail ; mode lead : le premier contact doit le lancer lui-même.
+
+Lire le rapport (millikin loadtest parallel show <id>) : speedup = durée du palier 1 / durée du palier ; efficacité = speedup / concurrence ; PIC = appels modèle simultanés au plus fort (le serveur suit-il ?) ; P50/P95 = latence par appel, hors attente. Concurrence optimale : le plus grand palier qui garde 60 % d'efficacité sans hausse d'erreurs (5 points) ni baisse des vérifications (10 points) ; elle devient la limite « mesurée » du fournisseur pour ce modèle (sauf --no-record).`,
+};
+
 export const parallelGroup: CommandGroup = {
   id: "parallel",
   title: "Parallélisme",
