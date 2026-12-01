@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { api, crud, formatBytes, useData, type Meta, type Provider } from "../api";
 import { Badge, Button, Card, cx, ErrorNote, Field, Input, PageHeader } from "../ui";
+import { ProviderConcurrencyRow, useConcurrency } from "./ParallelSettings";
 
 type Installed = { name: string; size: number; family?: string; parameter_size?: string; quantization?: string; capabilities: string[] };
 type Loaded = { name: string; size: number; size_vram: number; expires_at: string; context_length?: number };
@@ -432,6 +433,7 @@ function Providers({ providers, reload }: { providers: Provider[]; reload: () =>
   const { t } = useT();
   const meta = useData<Meta>("/api/meta");
   const presets = meta.data?.presets ?? {};
+  const conc = useConcurrency();
   const [draft, setDraft] = useState<{ preset: string; slug: string; name: string; type: string; base_url: string; api_key: string } | null>(null);
   const [status, setStatus] = useState<Record<string, { ok: boolean; text: string } | "busy">>({});
   const test = async (p: Provider) => {
@@ -487,6 +489,7 @@ function Providers({ providers, reload }: { providers: Provider[]; reload: () =>
                 <Trash2 size={13} />
               </Button>
             )}
+            {p.enabled && <ProviderConcurrencyRow key={p.max_concurrency ?? 0} provider={p} info={conc.data?.providers.find((x) => x.id === p.id)} reload={() => (conc.reload(), reload())} />}
           </Card>
         );
       })}

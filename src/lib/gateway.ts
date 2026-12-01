@@ -3,6 +3,7 @@
 // through the adapters in providers.ts with the same contract: streamed text, tool calls, usage.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, getSettings, list, logUsage, newId, type ModelRow, type Provider } from "./db";
+import { withProviderSlot } from "./concurrency";
 import { anthropicChat, cliAvailable, cliChat, listProviderModels, openaiChat, openaiEmbed, PROVIDER_PRESETS } from "./providers";
 import { CALL_OPEN, extractTextToolCalls } from "./toolcalls";
 
@@ -146,7 +147,15 @@ export function effectiveModel(agentId: string | null | undefined, ref: string |
   return (agentId && o.byAgent[agentId]) || (!agentId && o.fallback) || ref;
 }
 
-export async function chatStream(opts: {
+type ChatOpts = Parameters<typeof chatOnce>[0];
+
+/** A model call holds a slot of its provider (parallel mode limit) while it runs; the wait is not in its latency. */
+export async function chatStream(opts: ChatOpts): Promise<StreamResult> {
+  const res = resolveModel(effectiveModel(opts.agentId, opts.ref));
+  return withProviderSlot(res.provider, res.model, opts.signal, () => chatOnce(opts));
+}
+
+async function chatOnce(opts: {
   ref?: string | null;
   messages: ChatMessage[];
   tools?: ToolDef[];
@@ -278,7 +287,7 @@ export async function chatStream(opts: {
     if (overthinking && !opts.signal?.aborted) {
       logUsage({ provider: res.provider.slug, model: res.model, agent_id: opts.agentId, project_id: opts.projectId, source: opts.source ?? "agent", latency_ms: Date.now() - started, status: "error", error: "réflexion trop longue, relance sans réflexion" });
       opts.onReasoning?.("\n\n[Réflexion trop longue : réponse directe sans réflexion]\n");
-      return chatStream({ ...opts, think: "off" });
+      return chatOnce({ ...opts, think: "off" });
     }
     const msg = e instanceof Error ? e.message : String(e);
     if (!opts.signal?.aborted)
@@ -288,7 +297,7 @@ export async function chatStream(opts: {
 }
 
 /** Non-Ollama providers: same contract (streamed text, tool calls, usage), plus the text tool-call fallback. */
-async function otherChat(res: Resolved, opts: Parameters<typeof chatStream>[0]): Promise<StreamResult> {
+async function otherChat(res: Resolved, opts: ChatOpts): Promise<StreamResult> {
   const started = Date.now();
   const o = { model: res.model, messages: opts.messages, tools: opts.tools, temperature: opts.temperature, schema: opts.schema, json: opts.json, signal: opts.signal, onText: opts.onText };
   const log = (extra: Record<string, unknown>) =>

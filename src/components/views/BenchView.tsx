@@ -7,6 +7,7 @@ import { RIGORS, type Rigor } from "@/lib/rigor";
 import { api, useData, type Meta } from "../api";
 import { Badge, Button, Card, cx, ErrorNote, Field, Input, Select } from "../ui";
 import { LoadTestPanel } from "./LoadTestPanel";
+import { ParallelSweepPanel } from "./ParallelSweepPanel";
 
 type Scenario = { id: string; name: string; summary: string; brief: string; leads: string[]; builders: string[]; checks: string[] };
 type Result = {
@@ -194,6 +195,7 @@ export function BenchView({ meta }: { meta: Meta }) {
       </div>
 
       <LoadTestPanel meta={meta} />
+      <ParallelSweepPanel meta={meta} />
 
       <Card className="overflow-x-auto p-4">
         <div className="mb-3 text-sm font-semibold">{t("Résultats")}</div>

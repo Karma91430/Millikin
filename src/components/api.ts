@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import type { ProjectParallel } from "@/lib/db";
 import type { AgentRag, ProjectResources } from "@/lib/resources";
 import type { TeamSpec } from "@/lib/team";
 export type { ProjectResources } from "@/lib/resources";
+export type { ProjectParallel } from "@/lib/db";
 import type { Trace } from "@/lib/trace";
 export type { Link, TeamSpec } from "@/lib/team";
 
@@ -48,7 +50,7 @@ export type Team = {
   clarify: boolean;
   concert: boolean;
 };
-export type Project = { id: string; name: string; description: string; path: string; template_id: string; team: TeamSpec; resources: ProjectResources; modules: string[]; owner_id?: string; rigor?: string; created_at: number; updated_at: number };
+export type Project = { id: string; name: string; description: string; path: string; template_id: string; team: TeamSpec; resources: ProjectResources; modules: string[]; owner_id?: string; rigor?: string; parallel?: ProjectParallel; created_at: number; updated_at: number };
 export type Evaluation = { verdict: "valide" | "a_corriger"; score: number; comment: string; by: string; at: number };
 export type Skill = { id: string; name: string; description: string; content: string; category: string };
 export type Kb = { id: string; name: string; description: string };
@@ -63,7 +65,7 @@ export type McpServer = {
   headers: Record<string, string>;
   enabled: boolean;
 };
-export type Provider = { id: string; slug: string; name: string; type: string; base_url: string; api_key: string; enabled: boolean };
+export type Provider = { id: string; slug: string; name: string; type: string; base_url: string; api_key: string; enabled: boolean; max_concurrency?: number };
 export type Task = {
   id: string;
   team_id: string;

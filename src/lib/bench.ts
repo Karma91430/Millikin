@@ -314,7 +314,7 @@ async function runBaseline(id: string, s: BenchScenario, ref: string) {
 }
 
 /** Run one hidden check; a scratch check gets an empty folder and $PROJECT. */
-async function runCheck(c: BenchCheck, project: string): Promise<{ name: string; ok: boolean; detail: string }> {
+export async function runCheck(c: BenchCheck, project: string): Promise<{ name: string; ok: boolean; detail: string }> {
   const cwd = c.scratch ? await fs.mkdtemp(path.join(os.tmpdir(), "millikin-bench-")) : project;
   const out = await new Promise<{ code: number; text: string }>((resolve) =>
     execFile("/bin/sh", ["-c", c.run], { cwd, timeout: 60_000, env: { ...process.env, PROJECT: project, PYTHONPATH: project, PYTHONDONTWRITEBYTECODE: "1" } }, (err, stdout, stderr) =>

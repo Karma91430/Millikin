@@ -192,3 +192,44 @@ export const BENCH_TEAMS: BenchTeam[] = [
 ];
 export const BENCH_TEAM_SIZES = BENCH_TEAMS.map((t) => t.size);
 export const benchTeam = (size: number) => BENCH_TEAMS.find((t) => t.size === size);
+
+/**
+ * Parallelism scenario: N small modules, each in its own file with its own tests, that do not depend on each
+ * other, so N agents can write them at the same time. Sized at will (4, 8, 16, 32, 64…); one hidden check
+ * per module plus one for the tests.
+ */
+export type ParallelSubtask = { id: string; file: string; test: string; mission: string; check: BenchCheck };
+export type ParallelScenario = { n: number; brief: string; subtasks: ParallelSubtask[]; checks: BenchCheck[] };
+
+export function parallelScenario(n: number): ParallelScenario {
+  const size = Math.max(1, Math.min(256, Math.floor(n)));
+  const subtasks = Array.from({ length: size }, (_, k): ParallelSubtask => {
+    const i = k + 1;
+    const id = `part_${String(i).padStart(2, "0")}`;
+    const file = `${id}.py`;
+    const test = `tests/test_${id}.py`;
+    const kinds: { fn: string; spec: string; check: string }[] = [
+      { fn: `affine_${i}`, spec: `affine_${i}(x) renvoie ${i} * x + ${i * 3} ; lève TypeError si x n'est pas un entier (int).`, check: `assert m.affine_${i}(2) == ${2 * i + i * 3}\ntry:\n    m.affine_${i}("a")\nexcept TypeError:\n    pass\nelse:\n    raise SystemExit("TypeError attendue")` },
+      { fn: `tag_${i}`, spec: `tag_${i}(s) renvoie la chaîne s inversée, en majuscules, suivie de "-${i}" (exemple : tag_${i}("ab") == "BA-${i}").`, check: `assert m.tag_${i}("abc") == "CBA-${i}", m.tag_${i}("abc")\nassert m.tag_${i}("") == "-${i}"` },
+      { fn: `power_sum_${i}`, spec: `power_sum_${i}(values) renvoie la somme des éléments élevés à la puissance ${(i % 3) + 2} ; 0 pour une liste vide.`, check: `assert m.power_sum_${i}([1, 2, 3]) == ${[1, 2, 3].reduce((s, v) => s + v ** ((i % 3) + 2), 0)}\nassert m.power_sum_${i}([]) == 0` },
+      { fn: `count_${i}`, spec: `count_${i}(text) renvoie le nombre de lettres « ${"aeiou"[i % 5]} » dans text, sans tenir compte de la casse.`, check: `assert m.count_${i}("${"aeiou"[i % 5].toUpperCase()}x${"aeiou"[i % 5]}y${"aeiou"[i % 5]}") == 3\nassert m.count_${i}("") == 0` },
+      { fn: `clamp_${i}`, spec: `clamp_${i}(x) ramène x dans l'intervalle [-${i}, ${i * 10}] (bornes incluses).`, check: `assert m.clamp_${i}(-${i + 5}) == -${i}\nassert m.clamp_${i}(${i * 10 + 7}) == ${i * 10}\nassert m.clamp_${i}(1) == 1` },
+    ];
+    const kind = kinds[k % kinds.length];
+    return {
+      id,
+      file,
+      test,
+      mission: `Écris le module Python ${file} à la racine du projet (bibliothèque standard uniquement) avec la fonction ${kind.fn} : ${kind.spec}
+Écris aussi ses tests unitaires dans ${test} (unittest), puis lance-les. Ne crée ni ne modifie aucun autre fichier (pas de __init__.py) : d'autres agents écrivent les autres modules en même temps.
+Termine par un compte rendu de 3 lignes : fichiers, résultat des tests, statut.`,
+      check: { name: `${id} : ${kind.fn}`, run: py(`import importlib\nm = importlib.import_module("${id}")\n${kind.check}\nprint("ok")`) },
+    };
+  });
+  return {
+    n: size,
+    brief: `Projet de test du mode parallèle : ${size} petits modules Python indépendants (part_01.py…), chacun avec ses tests dans tests/. Chaque module est une sous-tâche à part, réalisable sans connaître les autres.`,
+    subtasks,
+    checks: [...subtasks.map((s) => s.check), { name: "tests présents pour chaque module", run: `test $(ls tests/test_part_*.py 2>/dev/null | wc -l) -ge ${size}` }],
+  };
+}

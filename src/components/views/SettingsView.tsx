@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useT } from "@/i18n";
 import { api, useData, type Meta } from "../api";
 import { Button, Card, Field, Input, PageHeader, Select } from "../ui";
+import { ParallelModeCard } from "./ParallelSettings";
 
 export function SettingsView({ meta }: { meta: Meta }) {
   const s = useData<Record<string, string>>("/api/settings");
@@ -104,6 +105,8 @@ function SettingsForm({ meta, initial }: { meta: Meta; initial: Record<string, s
             <Input type="number" min={0} max={10} value={v.task_auto_retries} onChange={(e) => set("task_auto_retries", e.target.value)} />
           </Field>
         </Card>
+
+        <ParallelModeCard v={v} set={set} />
 
         <Card className="flex flex-col gap-3 p-4">
           <div className="text-sm font-semibold">{t("Outils")}</div>

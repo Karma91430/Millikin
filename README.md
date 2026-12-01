@@ -51,6 +51,7 @@ Think of it as **LiteLLM and an agent workspace fused together**, with a Kanban 
 | 🧩 **Skill library** | 22 built-in skills (code review, debugging, user stories, ML evaluation, executive summary…), filterable by category and assignable to agents in one click. |
 | 🖥️ **Machine advisor** | Detects your hardware (RAM, Apple Silicon / NVIDIA GPU, disk), tells which Ollama models fit smoothly for each use, installs them and measures their real speed. A **model library** ranks them by profile, quality and size, and suggests one for each Millikin role (first contact, builder, reviewer, embeddings). |
 | 🏋️ **Load test** | In the test bench: machine map and real model speed, model library check (missing models pulled only after confirmation), then the reference project run by hidden teams of 3, 5 or 8 agents with memory and CPU sampled — a comparative report (JSON / Markdown) and the team size recommended for your machine. |
+| 🔀 **Parallel mode** | Several agents of a project at once: **fan-out delegation** (`delegate_parallel`), simultaneous tickets, a **per-provider limit** of simultaneous model calls (estimated from the machine, the model and the server, probed, or measured by a **parallelism sweep**), files claimed per sub-task. |
 | 🌍 **French / English** | One switch for the whole interface; agents then answer in the chosen language. |
 | 🛠️ **Agent tools** | Web search (self-hosted SearXNG), page reading, sandboxed file read/write per project, optional shell commands, board management. |
 | ⏳ **Background runs** | Local answers take minutes: runs keep going when you switch screens or reload, with an “answer ready” notification. |
@@ -137,6 +138,7 @@ millikin models speed ollama/qwen3:8b                       # tokens/s, time to 
 | Tool | Notes |
 |---|---|
 | `ask_agent` | Delegation along the team links, given automatically. |
+| `delegate_parallel` | Parallel mode only: several independent sub-tasks `[{agent, mission, files}]` launched at once; each result comes back, failures included. |
 | `web_search` | SearXNG search, with an optional DuckDuckGo fallback when SearXNG is unreachable. |
 | `fetch_url` | Reads a URL: readable text from HTML, pretty JSON, plain text or PDF (size-capped). |
 | `http_request` | Calls an API (GET/POST/PUT/PATCH/DELETE, headers, JSON body). Disabled during task reviews. |
@@ -152,6 +154,80 @@ millikin models speed ollama/qwen3:8b                       # tokens/s, time to 
 To run Hugging Face open-weight models on a DGX or any multi-GPU Linux host, `scripts/hf-models/hfmodels.py`
 downloads them, serves them with vLLM (split across GPUs, OpenAI-compatible API) or converts them to GGUF for
 Ollama. Then add the **vLLM (GPU)** provider in Millikin. See [scripts/hf-models/README.md](scripts/hf-models/README.md).
+
+## Parallel mode
+
+Off by default: Millikin then behaves as before (two tickets of a chain at a time, several `ask_agent` calls of one
+answer already run side by side). Turn it on in **Réglages → Mode parallèle**, or per project in its sheet.
+
+| Setting | Where | Effect |
+|---|---|---|
+| `parallel_mode` (on / off) | Settings, project override | Gives first contacts `delegate_parallel` and the instruction to fan out independent sub-tasks; a chain runs as many tickets as agents allowed. |
+| `max_concurrent_agents` (`auto` or n) | Settings, project override | Agents of a project working at the same time. `auto` = the limit of the provider of the agent's model. An agent waiting for its delegations gives its slot back, so nested delegation never deadlocks. |
+| Simultaneous calls of a provider (`auto` or n) | **Modèles → Fournisseurs** | Every model call holds a slot of its provider (semaphore in the gateway, FIFO, released on error or stop; the wait is not counted in the call's latency). Applies whatever the mode, so a parallel run fills a vLLM server without flooding Ollama on a laptop. |
+
+**Automatic limit of a provider.** Priority: value set by hand > **measured** by a parallelism sweep (per model) >
+**probed** > **estimated** > default per type. The providers page shows the value, its source and why, e.g.
+`40 : 8 GPU × 80 Go, modèle 60.5 Go, cache KV ~2.8 Go/requête, vLLM signale un cache KV de 655360 tokens…`.
+- *Estimated* from the hardware (`detectHardware`: NVIDIA GPUs via `nvidia-smi`, Apple unified memory, CPU), the model
+  (weights from the model library or from the size in a Hugging Face name, KV cache per request at `num_ctx`) and the
+  provider: Ollama is capped by `OLLAMA_NUM_PARALLEL` when it can be read (Millikin's environment, `launchctl` on macOS;
+  otherwise Ollama's documented default, 4 when memory allows, else 1) and the value to set is suggested; a local
+  OpenAI-compatible server is read through `/v1/models` (`max_model_len`) and vLLM's `/metrics` (KV cache size,
+  requests running); cloud APIs get 4, the Claude Code / Codex CLIs 2.
+- *Probed*: a few seconds of small requests at 1, 2, 4, 8… at once, stopping when the aggregate throughput stops rising by
+  15 % or p95 latency is multiplied by 4; the last level that improved is kept.
+- *Measured*: the optimal concurrency of a finished parallelism sweep, for that provider and model. Values can be forgotten
+  (reset button) to fall back to the next source.
+
+**Isolation of files.** Each `delegate_parallel` sub-task declares its files (a path ending with `/` is a folder).
+Overlapping declarations are refused before anything starts; a file nobody declared is claimed by the first sub-task that
+writes it. `write_file`, `edit_file` and `edit_files` refuse a file claimed by another sub-task (counted as a conflict);
+sub-agents of a sub-task inherit its claim; claims are released when the fan-out ends. Limit: `run_command` is not
+checked (a shell can write anywhere).
+
+**Stop and errors.** Stopping a run aborts every sub-agent in flight (their model calls and their waits for a slot);
+a failed sub-agent is reported as such and never hides the others' results. The run views show the agents working in
+parallel (count, names) and the peaks of simultaneous agents and model calls.
+
+### Parallelism sweep
+
+In **Test bench → Balayage de parallélisme** (or `startParallelSweep` in `src/lib/parallelBench.ts`): a project of N
+independent sub-tasks (small Python modules, each with its tests in its own files, checked by hidden checks) run with
+`maxConcurrentAgents` = 1, 2, 4… on the chosen provider and model. Levels above N or above the provider's limit are
+skipped (and said so); a previous sweep's measure does not cap the next sweep. For each level: duration, speedup vs 1, efficiency (speedup / concurrency), aggregate tokens/s,
+latency per model call p50 / p95, peak of simultaneous calls (from the usage log), errors and timeouts, file conflicts,
+checks passed, memory and CPU. **Optimal concurrency** = the highest level whose efficiency is ≥ 60 %, without more
+errors (+5 points at most) nor fewer checks passed (−10 points at most) than level 1; it becomes the provider's
+*measured* limit for this model. Report as JSON or Markdown.
+
+| Preset | N | Levels | For |
+|---|---:|---|---|
+| `quick` | 4 | 1, 2 | Ollama on a Mac (a few minutes) |
+| `standard` | 16 | 1, 2, 4, 8, 16 | a good GPU |
+| `dgx` | 32 | 1, 2, 4, 8, 16, 32, 64 | a vLLM server on DGX nodes (use N = 64 to really test 64) |
+
+Mode `direct` (default): Millikin fans the sub-tasks out itself, the same fan-out as `delegate_parallel` — it measures
+the infrastructure. Mode `lead`: the first contact receives the N sub-tasks and must launch them with `delegate_parallel`.
+
+### Testing on a VM with DGX nodes
+
+1. Run Millikin on the VM, next to the vLLM server (`npm run dev`, reached through an SSH tunnel or `npm run dev:lan`).
+2. **Modèles → Fournisseurs → vLLM (GPU)**: URL of the server (e.g. `http://127.0.0.1:8000/v1`), key if vLLM was started
+   with `--api-key`, then *Tester et synchroniser* to list the served models (`/v1/models`). Ollama on the same VM can stay
+   enabled: each provider has its own limit.
+3. On the vLLM provider row: the automatic value is estimated from the GPUs, the model and vLLM's `/metrics`; click
+   **Sonder** to calibrate it (a few seconds). Set a value by hand only to force it (it then takes precedence over the sweep).
+4. **Test bench → Balayage de parallélisme**: preset **DGX**, the vLLM model, *Prévisualiser* (levels kept and skipped,
+   provider limit), then *Lancer le balayage*.
+5. Read the report: the speedup should grow almost linearly while vLLM batches the requests (efficiency near 100 %), then
+   flatten when the GPUs saturate; the conclusion gives the optimal concurrency, now the provider's limit for that model.
+   Turn the parallel mode on (globally or per project) with `max_concurrent_agents = auto` to use it.
+
+Library functions without Next, for scripts and the command line: `planParallelSweep`, `startParallelSweep`,
+`stopParallelSweep`, `parallelSweepReport` (`parallelBench.ts`); `autoEstimate`, `probeProvider`, `concurrencyOverview`,
+`clearAutoLimit` (`parallel.ts`). Tests: `node scripts/test-parallel.mjs` (fake OpenAI-compatible server, no GPU needed);
+`node scripts/test-parallel.mjs --real-quick ollama/qwen3:8b` runs a tiny real sweep.
 
 ## OpenAI-compatible proxy
 
@@ -170,6 +246,7 @@ name. An optional key can be set in **Réglages**. Every call is logged under **
 | `src/lib/machine.ts`, `modelLibrary.ts` | Hardware detection; model library (profiles, quality tier, memory and speed per machine, picks per role). `node scripts/test-library.mjs` checks it. |
 | `src/lib/tools.ts`, `mcp.ts`, `rag.ts` | Built-in tools, MCP client, chunking + embeddings + cosine search. |
 | `src/lib/bench.ts`, `loadtest.ts` | Test bench (reference scenarios, hidden checks) and the load test built on it; `loadtest.ts` has no Next dependency (contract at the top of the file). Tests: `node scripts/test-loadtest.mjs`. |
+| `src/lib/concurrency.ts`, `parallel.ts`, `parallelBench.ts` | Parallel mode: semaphores (provider calls, project agents), file claims and fan-out; settings, automatic limits and probe; parallelism sweep. No Next dependency. Tests: `node scripts/test-parallel.mjs`. |
 | `src/lib/team.ts`, `trace.ts` | Team graph model; shared run-trace format (one node per agent call). |
 | `src/lib/locks.ts` | Run locks shared by every process on the database (web server, CLI). |
 | `src/cli/` | The `millikin` command: one file per command group in `commands/`, standalone and HTTP backends in `core/`. |

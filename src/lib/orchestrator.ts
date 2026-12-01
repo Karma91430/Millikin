@@ -1,10 +1,12 @@
 import { allowedToolGroups } from "./access";
+import { fanOut, fanOutSummary, FileClaims, guardWrites, MAX_FANOUT, type FanOutTask } from "./concurrency";
 import { hasIncompleteCall, stripTextToolCalls } from "./toolcalls";
 import { get, getSettings, list, newId, type Agent, type McpServer, type Project, type Skill } from "./db";
 import { appendDecision, readDecisions } from "./decisions";
 import { chatStream, effectiveModel, isQuotaError, resolveModel, type ChatMessage, type ToolDef } from "./gateway";
 import { callMcpTool, listMcpTools } from "./mcp";
 import { search, tagCounts } from "./rag";
+import { agentSlot, parallelFor, type AgentSlot } from "./parallel";
 import { normalizeAgentRag, normalizeResources } from "./resources";
 import { reportsOf, type TeamSpec } from "./team";
 import { buildTools, type ToolContext } from "./tools";
@@ -106,6 +108,9 @@ export type RunParams = {
   signal?: AbortSignal;
   /** Workspace + project shared by every agent of the run (files, commands, tasks). */
   ctx: Omit<ToolContext, "agent">;
+  /** Parallel mode: files claimed by agents working side by side, and this agent's fan-out task ("" = none). */
+  claims?: FileClaims;
+  claimOwner?: string;
 };
 
 const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -184,8 +189,20 @@ async function delegate(p: RunParams, callId: string, target: Agent, message: st
   return out;
 }
 
-/** Run one agent turn (with tool loop). Delegation spawns nested runs that emit their own events. */
+/**
+ * Run one agent turn (with tool loop). Delegation spawns nested runs that emit their own events.
+ * Parallel mode: the turn first takes a slot of its project's agent gate (given back while it waits for delegations).
+ */
 export async function runAgent(p: RunParams): Promise<string> {
+  const slot = await agentSlot(p.ctx.projectId, effectiveModel(p.agent.id, p.agent.model), p.signal);
+  try {
+    return await runTurn(p, slot);
+  } finally {
+    slot.release();
+  }
+}
+
+async function runTurn(p: RunParams, slot: AgentSlot): Promise<string> {
   const { agent, emit, signal, team } = p;
   const depth = p.depth ?? 0;
   const phase: Phase = p.phase ?? "free";
@@ -261,7 +278,7 @@ export async function runAgent(p: RunParams): Promise<string> {
       impls.ask_agent = async (args, toolCallId) => {
         const target = bySlug.get(slugify(String(args.agent ?? "")));
         if (!target) return `Membre inconnu « ${args.agent} ». Membres : ${[...bySlug.keys()].join(", ")}`;
-        return runAgent({
+        return slot.pause(() => runAgent({
           ...p,
           agent: target,
           input: String(args.message ?? ""),
@@ -273,8 +290,65 @@ export async function runAgent(p: RunParams): Promise<string> {
           viaToolCallId: toolCallId,
           depth: depth + 1,
           chain: [...(p.chain ?? []), agent.id],
-        });
+        }));
       };
+      // Parallel mode: fan-out of independent sub-tasks in one call (one decision, easier for small models than
+      // several ask_agent calls in one answer), each with its own files.
+      const par = parallelFor(p.ctx.projectId, effectiveModel(agent.id, agent.model));
+      if (par.on) {
+        sys.push(
+          `## Mode parallèle\nPour plusieurs sous-tâches INDÉPENDANTES, lance-les en une fois avec delegate_parallel : elles s'exécutent en même temps (au plus ${par.maxAgents} agents à la fois). Donne à chacune une mission complète et ses fichiers, distincts d'une sous-tâche à l'autre (un fichier d'une sous-tâche est refusé aux autres). Un même membre peut recevoir plusieurs sous-tâches. Garde ask_agent pour une tâche qui a besoin du résultat d'une autre.`,
+        );
+        tools.push({
+          type: "function",
+          function: {
+            name: "delegate_parallel",
+            description: "Lancer EN MÊME TEMPS plusieurs sous-tâches indépendantes, chacune confiée à un membre avec ses propres fichiers. Renvoie le résultat de chacune ; un échec n'efface pas les autres résultats.",
+            parameters: {
+              type: "object",
+              properties: {
+                tasks: {
+                  type: "array",
+                  description: "Sous-tâches indépendantes",
+                  items: {
+                    type: "object",
+                    properties: {
+                      agent: { type: "string", enum: [...bySlug.keys()], description: "Identifiant du membre" },
+                      mission: { type: "string", description: "Consigne complète et autonome" },
+                      files: { type: "array", items: { type: "string" }, description: "Fichiers ou dossiers (finissant par /) de cette sous-tâche" },
+                    },
+                    required: ["agent", "mission"],
+                  },
+                },
+              },
+              required: ["tasks"],
+            },
+          },
+        });
+        impls.delegate_parallel = async (args) => {
+          const tasks: FanOutTask[] = (Array.isArray(args.tasks) ? (args.tasks as Record<string, unknown>[]) : []).slice(0, MAX_FANOUT).map((t) => ({
+            agent: String(t?.agent ?? ""),
+            mission: String(t?.mission ?? ""),
+            files: Array.isArray(t?.files) ? (t.files as unknown[]).map(String).filter(Boolean) : [],
+          }));
+          if (!tasks.length) return "Échec : aucune sous-tâche (paramètre tasks : [{agent, mission, files}]).";
+          const claims = p.claims ?? new FileClaims();
+          const out = await slot.pause(() =>
+            fanOut(tasks, {
+              claims,
+              parentOwner: p.claimOwner ?? "",
+              signal,
+              runOne: async (t, owner) => {
+                const target = bySlug.get(slugify(t.agent));
+                if (!target) return `Erreur chez ${t.agent} : membre inconnu (membres : ${[...bySlug.keys()].join(", ")})`;
+                const scope = t.files.length ? `\n\nTes fichiers (à toi seul : d'autres agents travaillent en même temps sur d'autres fichiers) : ${t.files.join(", ")}` : "";
+                return delegate(p, callId, target, t.mission + scope, { phase: phase === "free" ? "free" : "execution", claims, claimOwner: owner });
+              },
+            }),
+          );
+          return out.refused ? `Échec : fichiers en double entre sous-tâches : ${out.refused}. Donne à chaque sous-tâche des fichiers distincts, puis relance delegate_parallel.` : fanOutSummary(out.results, par.maxAgents);
+        };
+      }
     }
 
     const excluded = new Set(p.excludeTools ?? []);
@@ -284,7 +358,7 @@ export async function runAgent(p: RunParams): Promise<string> {
     for (const [def, impl] of buildTools({ ...p.ctx, agent: toolAgent })) {
       if (excluded.has(def.function.name)) continue;
       tools.push(def);
-      impls[def.function.name] = impl;
+      impls[def.function.name] = guardWrites(def.function.name, impl, p.claims, p.claimOwner ?? "", agent.name);
     }
     // First contacts keep the project's decision log up to date.
     if (team && entries.includes(agent.id) && p.ctx.projectId && !excluded.has("record_decision")) {
@@ -402,13 +476,13 @@ export async function runAgent(p: RunParams): Promise<string> {
 
     // ---- concertation: the speaker consults the other first contacts before answering
     if (isSpeaker && coLeads.length && team!.spec.concert && phase !== "execution") {
-      const opinions = await Promise.all(
+      const opinions = await slot.pause(() => Promise.all(
         coLeads.map(async (c) => {
           const brief = `${agent.name} et toi êtes les premiers contacts de l'utilisateur sur ce projet. Voici son dernier message :\n« ${p.input} »\n\nDonne ton analyse selon ton rôle (${c.role}) : points clés, risques, approche proposée, et les questions à poser à l'utilisateur. Sois concis et concret.`;
           const out = await delegate(p, callId, c, brief, { history: p.history, consultOnly: true, phase, scopingNote: undefined });
           return `### ${c.emoji} ${c.name} (${c.role})\n${out}`;
         }),
-      );
+      ));
       dynamic.push(
         "## Avis de tes co-responsables\n" +
           opinions.join("\n\n") +

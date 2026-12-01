@@ -8,7 +8,8 @@ import { knowledge } from "./knowledge";
 import { loadtest } from "./loadtest";
 import { machine } from "./machine";
 import { models } from "./models";
+import { parallel } from "./parallel";
 import { pilot } from "./pilot";
 import { projects } from "./projects";
 
-export const EN: Record<string, string> = { ...app, ...admin, ...agents, ...chat, ...knowledge, ...models, ...projects, ...machine, ...pilot, ...bench, ...loadtest };
+export const EN: Record<string, string> = { ...app, ...admin, ...agents, ...chat, ...knowledge, ...models, ...projects, ...machine, ...pilot, ...bench, ...loadtest, ...parallel };

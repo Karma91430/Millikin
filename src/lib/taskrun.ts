@@ -7,6 +7,7 @@ import { appendDecision } from "./decisions";
 import { get, getSettings, list, newId, now, taskContext, upsert, type Agent, type Evaluation, type Project, type Task } from "./db";
 import { effectiveModel, isQuotaError, withModelOverride } from "./gateway";
 import { runAgent, teamRuntime } from "./orchestrator";
+import { parallelFor } from "./parallel";
 import { activeRunFor, assertRunFree, getRun, startRun, stopRun, type Run } from "./runs";
 import type { TraceEvent } from "./trace";
 import { isIgnoredEntry, projectMap } from "./projectmap";
@@ -458,7 +459,7 @@ export const chainKey = (projectId: string) => `chain:${projectId}`;
 
 /**
  * Run every open task of a project in dependency order. Independent tasks run side by side
- * (up to `parallel`); each task is its own run, so the board and live views work as usual.
+ * (up to `parallel`, default: the project's parallel mode setting); each task is its own run, so the board and live views work as usual.
  */
 export function startChainRun(projectId: string, opts: { parallel?: number; sprintId?: string } = {}): Run {
   const project = get<Project>("projects", projectId);
@@ -469,7 +470,9 @@ export function startChainRun(projectId: string, opts: { parallel?: number; spri
   if (!order.length) throw new Error("Aucune tâche à lancer : tout est terminé");
   const missing = order.filter((t) => !t.assignee_id);
   if (missing.length) throw new Error(`Assigne d'abord : ${missing.map((t) => `« ${t.title} »`).join(", ")}`);
-  const parallel = Math.max(1, opts.parallel ?? 2);
+  // Parallel mode: as many tickets side by side as agents allowed at once in the project (otherwise 2, as before).
+  const par = parallelFor(projectId);
+  const parallel = Math.max(1, opts.parallel ?? (par.on ? par.maxAgents : 2));
 
   return startRun(
     { id: newId(), conversationId: chainKey(projectId), targetType: "task", targetId: projectId, title: `Chaîne : ${order.length} tâche(s)`, userMessage: "" },
