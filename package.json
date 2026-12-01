@@ -2,6 +2,9 @@
   "name": "millikin",
   "version": "0.1.0",
   "private": true,
+  "bin": {
+    "millikin": "bin/millikin.mjs"
+  },
   "license": "MIT",
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3210",
@@ -10,7 +13,9 @@
     "dev:lan": "node scripts/serve-lan.mjs dev",
     "start:lan": "node scripts/serve-lan.mjs start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build:cli": "node scripts/build-cli.mjs",
+    "test:cli": "node scripts/test-cli.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.31.0",
@@ -32,6 +37,7 @@
     "@types/node": "^26.6.3",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.3.7",
     "tailwindcss": "^4",

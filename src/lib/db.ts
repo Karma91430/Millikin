@@ -7,7 +7,9 @@ import { seed } from "./seed";
 import type { AgentRag, ProjectResources } from "./resources";
 import { specFromTeam, type TeamSpec } from "./team";
 
-const DATA_DIR = process.env.MILLIKIN_DATA_DIR || path.join(process.cwd(), "data");
+// Millikin's own folder: the working directory of the web server; the CLI sets MILLIKIN_ROOT to the repository.
+const ROOT = process.env.MILLIKIN_ROOT || process.cwd();
+const DATA_DIR = process.env.MILLIKIN_DATA_DIR || path.join(ROOT, "data");
 /** Folder of the database and of Millikin's own files (bench folders, backups). */
 export const dataDir = () => DATA_DIR;
 
@@ -138,7 +140,7 @@ const slugify = (s: string) =>
 function migrateTeamsToProjects(d: DatabaseSync) {
   type T = { id: string; name: string; description: string; lead_id: string; member_ids: string; workspace: string; links: string; entry_ids: string; layout: string; clarify: number; concert: number };
   const teams = d.prepare("SELECT * FROM teams").all() as T[];
-  const wsDir = (d.prepare("SELECT value FROM settings WHERE key = 'workspace_dir'").get() as { value: string } | undefined)?.value || path.join(process.cwd(), "workspace");
+  const wsDir = (d.prepare("SELECT value FROM settings WHERE key = 'workspace_dir'").get() as { value: string } | undefined)?.value || path.join(ROOT, "workspace");
   for (const t of teams) {
     const used =
       d.prepare("SELECT 1 FROM conversations WHERE target_type = 'team' AND target_id = ? LIMIT 1").get(t.id) ||
@@ -215,7 +217,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   num_ctx: "16384",
   think: "off",
   keep_alive: "10m",
-  workspace_dir: path.join(process.cwd(), "workspace"),
+  workspace_dir: path.join(ROOT, "workspace"),
   command_timeout: "60",
   max_reasoning: "12000",
   /** Thinking budget of one Claude Code call (tokens); long thinking can stall a call for minutes. */
