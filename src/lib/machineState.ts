@@ -1,9 +1,10 @@
-// What the Machine routes share: the hardware (detected at most once a minute: system_profiler is slow), the
-// state of the Ollama host, the measured speeds and the model catalogue.
+// What the Machine routes and the CLI (`millikin machine`, `millikin models library|search|recommend|missing|info`)
+// share: the hardware (detected at most once a minute: system_profiler is slow), the state of the Ollama host, the
+// measured speeds, the model catalogue, and the two answers built on them (overview and library page).
 import { dataDir, getSettings, list, measuredSpeeds, type Provider } from "./db";
 import { ollamaBase, ollamaHeaders } from "./gateway";
 import { providerAllowed } from "./localOnly";
-import { ALL_USES, BACKENDS, detectHardware, LIBRARY_SORTS, ROLES, type Backend, type Cap, type Hardware, type LibraryFilter } from "./machine";
+import { ALL_USES, BACKENDS, detectHardware, facetsOf, filterLibrary, library, LIBRARY_SORTS, missingForRoles, pageOf, recommend, recommendForRoles, ROLES, type Backend, type Cap, type Hardware, type LibraryFilter } from "./machine";
 import { loadCatalog } from "./modelCatalog";
 
 export type OllamaState = {
@@ -29,9 +30,9 @@ async function ollamaState(): Promise<OllamaState> {
   const h = ollamaHeaders(p);
   try {
     const [tags, ps, v] = await Promise.all([
-      fetch(`${base}/api/tags`, { headers: h }).then((r) => r.json()),
-      fetch(`${base}/api/ps`, { headers: h }).then((r) => r.json()),
-      fetch(`${base}/api/version`, { headers: h }).then((r) => r.json()).catch(() => ({})),
+      fetch(`${base}/api/tags`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
+      fetch(`${base}/api/ps`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
+      fetch(`${base}/api/version`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => ({})),
     ]);
     return {
       version: v.version,
@@ -91,5 +92,57 @@ export function libraryFilterFrom(q: URLSearchParams): LibraryFilter {
     installed: bool(q.get("installed")),
     maxGB: maxGB > 0 ? maxGB : undefined,
     sort: pick(q.get("sort"), LIBRARY_SORTS),
+  };
+}
+
+/**
+ * GET /api/machine: hardware, Ollama state, recommendations by use and by Millikin role (?backend=ollama|vllm|llamacpp
+ * for one backend; ?catalog=core judges on the checked core only), the curated library judged for this machine
+ * (`library`, filterable as libraryPage) and the catalogue's origin. `models` holds the curated models and every
+ * model a recommendation names; the whole catalogue is paged by libraryPage.
+ */
+export async function machineOverview(q: URLSearchParams = new URLSearchParams()) {
+  const st = await machineState();
+  const backend = backendFrom(q);
+  const installed = st.ollama.installed.map((m) => m.name);
+  const catalog = q.get("catalog") === "core" ? st.catalog.filter((m) => !m.estimated) : st.catalog;
+  const all = library(st.hardware, st.numCtx, installed, st.measured, catalog, backend);
+  const roles = recommendForRoles(all);
+  const recommendations = recommend(all);
+  const named = new Set([...roles.flatMap((r) => [r.best?.name, r.lighter?.name, r.ambitious?.name, r.installed]), ...recommendations.flatMap((r) => [r.best, r.lighter, r.ambitious])]);
+  const models = all.filter((m) => !m.estimated || named.has(m.name));
+  return {
+    hardware: st.hardware,
+    numCtx: st.numCtx,
+    defaults: st.defaults,
+    ollama: st.ollama,
+    backend,
+    models,
+    recommendations,
+    measured: st.measured,
+    library: filterLibrary(models.filter((m) => !m.estimated), libraryFilterFrom(q)),
+    roles,
+    missing: missingForRoles(all),
+    catalog: st.catalogInfo,
+  };
+}
+
+/**
+ * GET /api/machine/library: the whole model library (curated core + extended catalogue) judged for this machine,
+ * filtered, sorted and paged: the filters of libraryFilterFrom plus ?page=1&pageSize=50. ?memGB=640 judges memory
+ * against another budget (a GPU server reached from here, for example) instead of this machine's; ?backend sizes
+ * each model on the source that backend would use.
+ */
+export async function libraryPage(q: URLSearchParams) {
+  const st = await machineState();
+  const memGB = Number(q.get("memGB"));
+  const hardware = memGB > 0 ? { ...st.hardware, modelMemoryGB: memGB } : st.hardware;
+  const all = library(hardware, st.numCtx, st.ollama.installed.map((m) => m.name), st.measured, st.catalog, backendFrom(q));
+  const filtered = filterLibrary(all, libraryFilterFrom(q));
+  return {
+    ...pageOf(filtered, Number(q.get("page")) || 1, Number(q.get("pageSize")) || 50),
+    facets: facetsOf(all),
+    modelMemoryGB: hardware.modelMemoryGB,
+    catalog: st.catalogInfo,
   };
 }
