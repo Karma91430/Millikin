@@ -111,6 +111,12 @@ Then: **Projets → Nouveau projet** from a team template, and start talking to 
 | `search_knowledge` | RAG search; the best passages are also injected automatically. |
 | MCP tools | Every attached server adds its tools as `<server>__<tool>`. |
 
+## Open-weight models on NVIDIA GPUs
+
+To run Hugging Face open-weight models on a DGX or any multi-GPU Linux host, `scripts/hf-models/hfmodels.py`
+downloads them, serves them with vLLM (split across GPUs, OpenAI-compatible API) or converts them to GGUF for
+Ollama. Then add the **vLLM (GPU)** provider in Millikin. See [scripts/hf-models/README.md](scripts/hf-models/README.md).
+
 ## OpenAI-compatible proxy
 
 `http://127.0.0.1:3210/api/v1` exposes `/chat/completions`, `/embeddings` and `/models`. Use `ollama/qwen3:8b` as the model

@@ -21,6 +21,7 @@ export const models: Record<string, string> = {
   "Modèles locaux, gratuits et privés": "Local models, free and private",
   "Une machine GPU de ton réseau": "A GPU machine on your network",
   "Serveur local compatible OpenAI": "Local OpenAI-compatible server",
+  "Modèles Hugging Face servis sur GPU NVIDIA (scripts/hf-models)": "Hugging Face models served on NVIDIA GPUs (scripts/hf-models)",
   "Utilise ton abonnement Claude via la CLI installée": "Uses your Claude subscription through the installed CLI",
   "Utilise ton compte OpenAI via la CLI Codex": "Uses your OpenAI account through the Codex CLI",
   "Clé API Anthropic": "Anthropic API key",
