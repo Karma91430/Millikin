@@ -7,8 +7,9 @@ import { hasModule, PROJECT_MODULES } from "@/lib/modules";
 import { defaultGranularity, RIGORS, rigorOf, type Rigor } from "@/lib/rigor";
 import { layoutOf, specFromTeam, type TeamSpec } from "@/lib/team";
 import type { Trace } from "@/lib/trace";
-import { api, crud, formatBytes, useData, type Agent, type Project, type RunInfo, type Sprint, type Task, type Team } from "../api";
+import { api, crud, formatBytes, useData, type Agent, type Project, type ProjectParallel, type RunInfo, type Sprint, type Task, type Team } from "../api";
 import { CallFocus } from "../chat/CallFocus";
+import { ParallelBar } from "../chat/Thread";
 import { ProjectResourcesPanel } from "../ProjectResources";
 import { ProjectPilot } from "./ProjectPilot";
 import { TeamBuilder } from "../TeamBuilder";
@@ -792,7 +793,7 @@ function RigorPicker({ value, onChange }: { value: Rigor; onChange: (r: Rigor) =
 
 function ProjectSheet({ project, byId, onSaved, onModules }: { project: Project; byId: Map<string, Agent>; onSaved: () => void; onModules: () => void }) {
   const { t, lang } = useT();
-  const [edit, setEdit] = useState<{ name: string; description: string; rigor: Rigor } | null>(null);
+  const [edit, setEdit] = useState<{ name: string; description: string; rigor: Rigor; parallel: ProjectParallel } | null>(null);
   const [error, setError] = useState<string>();
   const spec = specFromTeam(project.team);
   const leads = spec.entry_ids.map((id) => byId.get(id)).filter((a): a is Agent => !!a);
@@ -810,7 +811,7 @@ function ProjectSheet({ project, byId, onSaved, onModules }: { project: Project;
       <div className="mb-1 flex items-center justify-between">
         <div className="text-sm font-semibold">{t("Fiche du projet")}</div>
         {!edit && (
-          <Button size="sm" variant="ghost" onClick={() => setEdit({ name: project.name, description: project.description, rigor: rigorOf(project) })}>
+          <Button size="sm" variant="ghost" onClick={() => setEdit({ name: project.name, description: project.description, rigor: rigorOf(project), parallel: project.parallel ?? {} })}>
             <Pencil size={13} /> {t("Modifier")}
           </Button>
         )}
@@ -822,7 +823,7 @@ function ProjectSheet({ project, byId, onSaved, onModules }: { project: Project;
             e.preventDefault();
             if (!edit.name.trim()) return setError(t("Le nom du projet est obligatoire"));
             try {
-              await crud.save("projects", { id: project.id, name: edit.name.trim(), description: edit.description, rigor: edit.rigor });
+              await crud.save("projects", { id: project.id, name: edit.name.trim(), description: edit.description, rigor: edit.rigor, parallel: edit.parallel });
               setEdit(null);
               setError(undefined);
               onSaved();
@@ -841,6 +842,25 @@ function ProjectSheet({ project, byId, onSaved, onModules }: { project: Project;
           <Field label={t("Niveau de rigueur")} hint={t("Règle le nombre et le type de tâches à la planification, et le contrôle de chaque tâche.")}>
             <RigorPicker value={edit.rigor} onChange={(rigor) => setEdit({ ...edit, rigor })} />
           </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={t("Mode parallèle")} hint={t("Plusieurs agents du projet travaillent en même temps : délégation en éventail (delegate_parallel), tickets simultanés.")}>
+              <Select value={edit.parallel.mode ?? "inherit"} onChange={(e) => setEdit({ ...edit, parallel: { ...edit.parallel, mode: e.target.value as ProjectParallel["mode"] } })}>
+                <option value="inherit">{t("Comme le réglage global")}</option>
+                <option value="on">{t("Activé")}</option>
+                <option value="off">{t("Désactivé")}</option>
+              </Select>
+            </Field>
+            <Field label={t("Agents simultanés au maximum")} hint={t("Vide = réglage global ; « auto » = d'après la limite du fournisseur.")}>
+              <Input
+                value={String(edit.parallel.max_agents ?? "")}
+                placeholder={t("réglage global")}
+                onChange={(e) => {
+                  const v = e.target.value.trim().toLowerCase();
+                  setEdit({ ...edit, parallel: { ...edit.parallel, max_agents: v === "auto" || v === "" ? v : Number(v) > 0 ? Math.min(64, Math.floor(Number(v))) : (edit.parallel.max_agents ?? "") } });
+                }}
+              />
+            </Field>
+          </div>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" onClick={() => (setEdit(null), setError(undefined))}>
               {t("Annuler")}
@@ -860,6 +880,13 @@ function ProjectSheet({ project, byId, onSaved, onModules }: { project: Project;
             <span>
               <span className="font-medium">{t(RIGORS.find((r) => r.id === rigorOf(project))!.label)}</span>
               <span className="text-fg-muted"> · {t(RIGORS.find((r) => r.id === rigorOf(project))!.description)}</span>
+            </span>,
+          )}
+          {row(
+            t("Mode parallèle"),
+            <span className="text-fg-muted">
+              {t(!project.parallel?.mode || project.parallel.mode === "inherit" ? "Comme le réglage global" : project.parallel.mode === "on" ? "Activé" : "Désactivé")}
+              {project.parallel?.max_agents ? ` · ${t("{n} agents simultanés au maximum", { n: String(project.parallel.max_agents) })}` : ""}
             </span>,
           )}
           {row(
@@ -1510,6 +1537,7 @@ function TaskEditor({
                 })}
                 {running && !roots.length && <span className="text-xs text-fg-subtle">{tr("démarrage…")}</span>}
               </div>
+              {trace && <ParallelBar trace={trace} agents={byId} />}
             </Field>
           )}
 

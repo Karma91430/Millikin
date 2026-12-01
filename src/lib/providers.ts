@@ -14,6 +14,7 @@ export const PROVIDER_PRESETS: Record<string, Preset> = {
   ollama: { type: "ollama", name: "Ollama local", base_url: "http://127.0.0.1:11434", needsKey: false, group: "local", hint: "Modèles locaux, gratuits et privés" },
   "ollama-remote": { type: "ollama", name: "Ollama distant", base_url: "http://192.168.1.10:11434", needsKey: false, group: "local", hint: "Une machine GPU de ton réseau" },
   lmstudio: { type: "openai", name: "LM Studio", base_url: "http://127.0.0.1:1234/v1", needsKey: false, group: "local", hint: "Serveur local compatible OpenAI" },
+  vllm: { type: "openai", name: "vLLM (GPU)", base_url: "http://127.0.0.1:8000/v1", needsKey: false, group: "local", hint: "Serveur GPU compatible OpenAI : des dizaines de requêtes simultanées" },
   "claude-code": { type: "claude-code", name: "Claude Code", base_url: "claude", needsKey: false, group: "cli", hint: "Utilise ton abonnement Claude via la CLI installée", models: ["sonnet", "opus", "haiku"] },
   codex: { type: "codex", name: "Codex", base_url: "codex", needsKey: false, group: "cli", hint: "Utilise ton compte OpenAI via la CLI Codex", models: ["gpt-5-codex", "gpt-5"] },
   anthropic: { type: "anthropic", name: "Anthropic (Claude API)", base_url: "https://api.anthropic.com", needsKey: true, group: "cloud", hint: "Clé API Anthropic" },

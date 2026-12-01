@@ -3,7 +3,7 @@
 import { Brain, ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
 import { useState } from "react";
 import { useT } from "@/i18n";
-import { childrenOf, type CallNode, type ToolUse, type Trace } from "@/lib/trace";
+import { childrenOf, runConcurrency, type CallNode, type ToolUse, type Trace } from "@/lib/trace";
 import type { Agent } from "../api";
 import { Avatar, cx, Markdown } from "../ui";
 
@@ -23,6 +23,7 @@ const TOOL_ICON: Record<string, string> = {
   board_add_card: "📋",
   board_update_card: "📋",
   search_knowledge: "📚",
+  delegate_parallel: "🔀",
 };
 
 function argSummary(t: ToolUse) {
@@ -169,6 +170,27 @@ function Delegation({
 }
 
 /** Assistant turn: delegations and tools first, then the lead's final answer. */
+/** Agents working side by side in a run: how many right now (and who), and the peaks of the run so far. */
+export function ParallelBar({ trace, agents }: { trace: Trace; agents: Map<string, Agent> }) {
+  const { t } = useT();
+  const c = runConcurrency(trace);
+  if (c.peakAgents < 2 && c.active.length < 2) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-accent/30 bg-accent/5 px-2.5 py-1.5 text-[11px]">
+      <span className="font-medium">🔀 {t("{n} agent(s) actif(s) en parallèle", { n: c.active.length })}</span>
+      {c.active.length > 0 && (
+        <span className="text-fg-muted">
+          {c.active
+            .map((x) => agents.get(x.agentId))
+            .map((a) => (a ? `${a.emoji} ${a.name}` : "?"))
+            .join(", ")}
+        </span>
+      )}
+      <span className="text-fg-subtle">{t("pic : {a} agents simultanés, {m} appels modèle simultanés", { a: c.peakAgents, m: c.peakModelCalls })}</span>
+    </div>
+  );
+}
+
 export function AssistantTurn({ trace, agents, fallback, onExpand }: { trace: Trace | null; agents: Map<string, Agent>; fallback?: string; onExpand?: Expand }) {
   const root = trace?.order.map((id) => trace.calls[id]).find((c) => c && !c.parentCallId);
   const lead = root ? agents.get(root.agentId) : undefined;
@@ -182,6 +204,7 @@ export function AssistantTurn({ trace, agents, fallback, onExpand }: { trace: Tr
           {lead.name}
           {onExpand && <ExpandButton onClick={() => onExpand(root.callId)} />}
         </div>
+        <ParallelBar trace={trace} agents={agents} />
         <Reasoning text={root.reasoning} live={live && !root.text} />
         {root.tools.filter((t) => t.name !== "ask_agent").map((t) => (
           <ToolChip key={t.id} t={t} />
