@@ -154,7 +154,7 @@ parallel (count, names) and the peaks of simultaneous agents and model calls.
 In **Test bench → Balayage de parallélisme** (or `startParallelSweep` in `src/lib/parallelBench.ts`): a project of N
 independent sub-tasks (small Python modules, each with its tests in its own files, checked by hidden checks) run with
 `maxConcurrentAgents` = 1, 2, 4… on the chosen provider and model. Levels above N or above the provider's limit are
-skipped (and said so). For each level: duration, speedup vs 1, efficiency (speedup / concurrency), aggregate tokens/s,
+skipped (and said so); a previous sweep's measure does not cap the next sweep. For each level: duration, speedup vs 1, efficiency (speedup / concurrency), aggregate tokens/s,
 latency per model call p50 / p95, peak of simultaneous calls (from the usage log), errors and timeouts, file conflicts,
 checks passed, memory and CPU. **Optimal concurrency** = the highest level whose efficiency is ≥ 60 %, without more
 errors (+5 points at most) nor fewer checks passed (−10 points at most) than level 1; it becomes the provider's

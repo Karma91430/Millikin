@@ -139,20 +139,28 @@ export function clearAutoLimit(providerId: string, opts: { source?: LimitSource;
 }
 
 /** Simultaneous model calls allowed on a provider for a model: manual > measured > probed > estimated > default. */
-export function providerLimit(p: Pick<Provider, "id" | "type" | "max_concurrency">, model = ""): ResolvedLimit {
+export function providerLimit(p: Pick<Provider, "id" | "type" | "max_concurrency">, model = "", skip: LimitSource[] = []): ResolvedLimit {
   const manual = Number(p.max_concurrency) || 0;
   if (manual > 0) return { value: Math.min(MAX_LIMIT, manual), source: "manual", detail: "valeur réglée à la main" };
   const rows = autoRows(p.id);
-  for (const source of ["measured", "probed", "estimated"] as const) {
+  for (const source of (["measured", "probed", "estimated"] as const).filter((x) => !skip.includes(x))) {
     const r = rows.find((x) => x.source === source && x.model === model) ?? rows.find((x) => x.source === source && x.model === "");
     if (r) return { value: r.value, source, detail: r.detail, model: r.model || undefined, at: r.at };
   }
   return { value: TYPE_DEFAULTS[p.type] ?? 4, source: "default", detail: `valeur par défaut pour ce type de fournisseur (${p.type})` };
 }
 
+// Limit forced while a parallelism sweep runs on a provider (the sweep may test beyond a previous measure).
+const g2 = globalThis as unknown as { __millikinLimitOverride?: Map<string, number> };
+const overrides = (g2.__millikinLimitOverride ??= new Map());
+export function setLimitOverride(providerId: string, value?: number) {
+  if (value) overrides.set(providerId, value);
+  else overrides.delete(providerId);
+}
+
 /** Hold a slot of the provider for the duration of `fn` (one model call). */
 export function withProviderSlot<T>(p: Provider, model: string, signal: AbortSignal | undefined, fn: () => Promise<T>) {
-  return gate(`provider:${p.id}`, providerLimit(p, model).value).run(fn, signal);
+  return gate(`provider:${p.id}`, overrides.get(p.id) ?? providerLimit(p, model).value).run(fn, signal);
 }
 
 // ---------------------------------------------------------------- file claims

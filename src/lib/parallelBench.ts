@@ -16,7 +16,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { benchBusy, ensureBenchTeam, runCheck } from "./bench";
 import { parallelScenario } from "./benchScenarios";
-import { fanOut, FileClaims, providerLimit, type ResolvedLimit } from "./concurrency";
+import { fanOut, FileClaims, providerLimit, setLimitOverride, type ResolvedLimit } from "./concurrency";
 import { dataDir, db, get, list, newId, now, remove, upsert, type Agent, type Project, type Provider } from "./db";
 import { resolveModel, withModelOverride } from "./gateway";
 import { loadTestBusy, startSampler, summarise, type Sample, type UsageSummary } from "./loadtest";
@@ -202,7 +202,8 @@ export function planParallelSweep(opts: SweepOptions = {}): SweepPlan {
   const res = resolveModel(ref);
   if (chosen && res.provider.id !== chosen.id) warnings.push(`Le modèle ${res.ref} n'est pas servi par ${chosen.name}.`);
   if (!res.model) throw new Error("Aucun modèle : choisis-en un (option model)");
-  const limit = providerLimit(res.provider, res.model);
+  // A previous sweep's result does not cap the next one (it would never test beyond it).
+  const limit = providerLimit(res.provider, res.model, ["measured"]);
   const { kept, skipped } = planLevels(opts.levels?.length ? opts.levels : base.levels, n, limit.value);
   if (limit.source === "default") warnings.push(`La limite de ${res.provider.name} est la valeur par défaut (${limit.value}) : lance la sonde ou le calcul automatique pour la régler d'après le serveur.`);
   if (res.provider.type === "ollama" && kept.some((c) => c > 2)) warnings.push("Ollama ne sert en parallèle que OLLAMA_NUM_PARALLEL requêtes par modèle : au-delà, elles attendent.");
@@ -407,6 +408,7 @@ export async function startParallelSweep(opts: SweepOptions = {}): Promise<{ id:
     } catch {}
   };
   const finished = (async (): Promise<SweepReport> => {
+    setLimitOverride(plan.provider.id, plan.providerLimit.value);
     try {
       for (const c of plan.levels) {
         if (state.stop) break;
@@ -425,6 +427,7 @@ export async function startParallelSweep(opts: SweepOptions = {}): Promise<{ id:
       state.error = e instanceof Error ? e.message : String(e);
       emit({ type: "log", message: `Erreur : ${state.error}` });
     }
+    setLimitOverride(plan.provider.id);
     state.current = undefined;
     const rows = sweepRows(state.levels);
     const recommendation = recommendConcurrency(rows);

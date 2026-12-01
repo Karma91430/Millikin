@@ -418,6 +418,7 @@ await test("de bout en bout : balayage N=8, paliers 1/2/8 → ~8 appels simultan
   assert.deepEqual([C.providerLimit(get("providers", provider.id), "fake-model").value, C.providerLimit(get("providers", provider.id), "fake-model").source], [8, "measured"]);
   const md = PB.parallelSweepReport(r.id, "markdown");
   assert.match(md, /Concurrence optimale sur ce fournisseur : 8/);
+  assert.equal(PB.planParallelSweep({ model: "fake/fake-model", n: 16, levels: [16] }).levels.at(-1), 16, "la valeur mesurée ne plafonne pas le balayage suivant");
   assert.match(md, /\| 8 \| done \|/);
   assert.equal(PB.listParallelSweeps()[0].recommended, 8);
   await PB.deleteParallelSweep(r.id);
@@ -487,6 +488,16 @@ await test("mode désactivé = comme avant : pas de delegate_parallel ni de cons
   };
   assert.equal(await chainPeak({}), 2, "mode désactivé : 2 tickets à la fois, comme avant");
   assert.equal(await chainPeak({ mode: "on", max_agents: 4 }), 4, "mode activé : 4 tickets à la fois");
+});
+
+await test("un balayage peut dépasser la limite mesurée précédemment (16 > 8) sans la changer", async () => {
+  resetFake({ capacity: 64, latency: 200 });
+  const { plan, finished } = await PB.startParallelSweep({ model: "fake/fake-model", n: 16, levels: [16], sampleMs: 500, record: false, onProgress: (e) => e.type === "level" && e.status === "running" && (fake.peak = 0) });
+  assert.deepEqual(plan.levels, [1, 16]);
+  const r = await finished;
+  assert.ok(r.rows.find((x) => x.c === 16).peakCalls >= 15, `pic ${r.rows.find((x) => x.c === 16).peakCalls}`);
+  assert.equal(C.providerLimit(get("providers", provider.id), "fake-model").value, 8, "limite mesurée inchangée (record: false)");
+  await PB.deleteParallelSweep(r.id);
 });
 
 await test("arrêt : stopParallelSweep annule tous les sous-agents en vol, rapport « stopped »", async () => {
