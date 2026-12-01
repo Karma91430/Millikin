@@ -372,9 +372,9 @@
   <div class="wrap two">
     <div>
       <h2>From the terminal</h2>
-      <p class="lead">The <code>millikin</code> command drives the same projects as the web app: chat with an agent or a project, run tickets and chains, plan sprints, follow runs, pick models and measure their speed.</p>
+      <p class="lead">The <code>millikin</code> command drives the same projects as the web app: chat with an agent or a project, run tickets and chains, plan sprints, follow runs, pick models for each role from the model library, measure their speed, run the load test and the parallelism sweep, and switch the 100&nbsp;% local mode.</p>
       <p class="lead">It works on its own, on the same database, or through a running server with <code>--server</code> so that runs show up live in the interface. A lock in the database keeps one run per ticket or conversation, whichever side starts it.</p>
-      <div class="also"><span>Live agent output</span><span>JSON for scripts</span><span>Interactive chat</span><span>Scoping and approval</span><span>vLLM setup</span><span>Full help: millikin /help</span></div>
+      <div class="also"><span>Live agent output</span><span>JSON for scripts</span><span>Interactive chat</span><span>Scoping and approval</span><span>vLLM setup</span><span>Load test</span><span>100&nbsp;% local</span><span>Full help: millikin /help</span></div>
     </div>
     <div class="term">
 <pre>npm run build:cli &amp;&amp; npm link
@@ -384,7 +384,9 @@ millikin chat Converter "Add a CSV export"
 millikin project approve Converter
 millikin tasks Converter --status todo
 millikin chain Converter --server http://127.0.0.1:3210
-millikin models speed ollama/qwen3:8b</pre>
+millikin models speed ollama/qwen3:8b
+millikin models recommend --backend vllm
+millikin loadtest plan --sizes 3,5,8</pre>
     </div>
   </div>
 </section>
