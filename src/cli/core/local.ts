@@ -9,8 +9,9 @@ import { dataDir, get, getSettings, remove, setSettings, type Project, type Prov
 import { readDecisions } from "../../lib/decisions";
 import { allProfiles, listVisible, saveEntity } from "../../lib/entities";
 import { discoverModels, modelRefs, testModel, testProvider } from "../../lib/gateway";
-import { machineReport, toolsHealth } from "../../lib/health";
+import { toolsHealth } from "../../lib/health";
 import { describeLock, listLocks, lockForRun, lockIsLive } from "../../lib/locks";
+import { machineOverview } from "../../lib/machineState";
 import { disconnectMcp } from "../../lib/mcp";
 import { startPlanRun } from "../../lib/planner";
 import { createProject, deleteProject, projectStats, type ProjectInput } from "../../lib/projects";
@@ -240,7 +241,7 @@ export class LocalBackend implements Backend {
   }
 
   async machine() {
-    return machineReport();
+    return machineOverview();
   }
   async health() {
     return toolsHealth();

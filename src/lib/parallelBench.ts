@@ -301,9 +301,11 @@ async function runLevel(id: string, plan: SweepPlan, c: number, state: Live, sam
   const { leadIds, builderIds } = ensureBenchTeam(3);
   const lead = get<Agent>("agents", leadIds[0])!;
   const builder = get<Agent>("agents", builderIds[0])!;
-  const dir = path.join(dataDir(), "bench", "parallel", id, `c${c}`);
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(path.join(dir, "tests"), { recursive: true });
+  const base = path.join(dataDir(), "bench", "parallel", id, `c${c}`);
+  await fs.rm(base, { recursive: true, force: true });
+  await fs.mkdir(path.join(base, "tests"), { recursive: true });
+  // Real path: the file tools compare resolved paths (a data folder behind a symlink, like macOS's /var, would refuse every write).
+  const dir = await fs.realpath(base);
   const project = upsert<Project>("projects", {
     name: `Banc parallélisme · ${c} agent(s)`,
     description: scenario.brief,

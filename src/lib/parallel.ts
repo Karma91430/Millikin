@@ -12,6 +12,7 @@
 //     aggregate throughput stops rising or p95 latency explodes), stored as source "probed".
 // - recordMeasured(providerId, model, value, detail) — the parallelism sweep's result, source "measured".
 // - concurrencyOverview() → providers with their effective limit, source and explanation; agents' setting.
+// - parallelOverview() → the same, after estimating the providers never estimated, with the probe's rule (GET /api/parallel).
 // Priority of a provider limit: manual > measured (sweep) > probed > estimated > default per type.
 import { execFile } from "node:child_process";
 import os from "node:os";
@@ -401,4 +402,11 @@ export function concurrencyOverview() {
     });
   const agentGates = gateStats().filter((s) => s.key.startsWith("agents:"));
   return { agents: parallelFor(null), providers, agentGates };
+}
+
+/** GET /api/parallel and `millikin parallel show`: providers never estimated are estimated first, then the overview. */
+export async function parallelOverview() {
+  const missing = list<Provider>("providers").filter((p) => p.enabled && !autoRows(p.id).some((r) => r.source === "estimated"));
+  if (missing.length) await autoEstimate().catch(() => null);
+  return { ...concurrencyOverview(), probeRule: PROBE_RULE };
 }

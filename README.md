@@ -106,7 +106,7 @@ The `millikin` command drives the same projects as the web app, from a terminal 
 ```bash
 npm run build:cli && npm link      # or, without linking: node bin/millikin.mjs …
 millikin help                      # every command by group; millikin /help unrolls everything
-millikin doctor                    # Node, database, providers, models, Ollama, SearXNG
+millikin doctor                    # Node, database, providers, models, Ollama, 100 % local, SearXNG
 ```
 
 ```bash
@@ -121,6 +121,19 @@ millikin runs                                               # what is running, h
 millikin models speed ollama/qwen3:8b                       # tokens/s, time to first token
 ```
 
+```bash
+millikin models recommend [--backend vllm]                  # model per role for this machine, with the reason
+millikin models library --fits --sort quality               # checked core: memory, verdict, speed, roles
+millikin models search qwen coder --budget 80               # whole catalogue, judged for a given GPU memory
+millikin models info Qwen/Qwen3-32B-FP8                     # sources, licence, commands to get it
+millikin models missing                                     # recommended but not installed (nothing is pulled)
+millikin loadtest plan --sizes 3,5,8                        # what a load test would do, nothing started
+millikin loadtest run --quick --models installed            # live stages, memory and CPU, then the report
+millikin loadtest parallel run --preset dgx --provider vllm # parallelism sweep: speedup, optimal concurrency
+millikin parallel show                                      # each provider's limit and where it comes from
+millikin local on && millikin local status                  # 100 % local mode and its compliance report
+```
+
 - **Standalone** (default): the CLI loads the engine and opens the same SQLite database (`data/` of the repository,
   `MILLIKIN_DATA_DIR` or `--data-dir`). Agents run in the CLI process and their output streams in the terminal;
   `--json` prints NDJSON events, `--quiet` only the final answer.
@@ -131,6 +144,12 @@ millikin models speed ollama/qwen3:8b                       # tokens/s, time to 
   running twice, whether it is started from the web app, the CLI or both; locks of a dead process are taken over.
 - **GPU machine with vLLM**: `millikin setup vllm --url http://127.0.0.1:8000/v1` registers the server, picks the chat
   and embedding models and checks them (`millikin help vllm`).
+- **Same features as the Machine page, the test bench and the settings**: model library (`models library`, `search`,
+  `recommend`, `missing`, `info`, `sync`), load test and parallelism sweep (`loadtest …`: downloads only after an
+  interactive confirmation or `--yes-pull`, Ctrl-C stops cleanly with a partial report, reports as Markdown or JSON),
+  parallel mode (`parallel show|auto|probe|reset|on|off|max`) and 100 % local mode (`local status|on|off|allow`).
+  With `--server` they use the same routes as the web app. See `millikin help vllm` for the whole GPU VM flow,
+  `help parallel` and `help local`.
 - `millikin serve` starts the web app (`--prod`, `--lan`, `--port`). Exit codes, environment variables and concepts:
   `millikin help codes`, `help env`, `help concepts`. Tests: `npm run test:cli` (on a throw-away data folder).
 
@@ -193,7 +212,7 @@ parallel (count, names) and the peaks of simultaneous agents and model calls.
 
 ### Parallelism sweep
 
-In **Test bench → Balayage de parallélisme** (or `startParallelSweep` in `src/lib/parallelBench.ts`): a project of N
+In **Test bench → Balayage de parallélisme** (or `millikin loadtest parallel run`, or `startParallelSweep` in `src/lib/parallelBench.ts`): a project of N
 independent sub-tasks (small Python modules, each with its tests in its own files, checked by hidden checks) run with
 `maxConcurrentAgents` = 1, 2, 4… on the chosen provider and model. Levels above N or above the provider's limit are
 skipped (and said so); a previous sweep's measure does not cap the next sweep. For each level: duration, speedup vs 1, efficiency (speedup / concurrency), aggregate tokens/s,
@@ -225,6 +244,9 @@ the infrastructure. Mode `lead`: the first contact receives the N sub-tasks and 
    flatten when the GPUs saturate; the conclusion gives the optimal concurrency, now the provider's limit for that model.
    Turn the parallel mode on (globally or per project) with `max_concurrent_agents = auto` to use it.
 
+From a terminal on the VM, the same steps: `millikin setup vllm`, `millikin parallel auto` / `parallel probe vllm`,
+`millikin loadtest parallel run --preset dgx --provider vllm`, `millikin parallel on` (`millikin help vllm`).
+
 Library functions without Next, for scripts and the command line: `planParallelSweep`, `startParallelSweep`,
 `stopParallelSweep`, `parallelSweepReport` (`parallelBench.ts`); `autoEstimate`, `probeProvider`, `concurrencyOverview`,
 `clearAutoLimit` (`parallel.ts`). Tests: `node scripts/test-parallel.mjs` (fake OpenAI-compatible server, no GPU needed);
@@ -233,7 +255,7 @@ Library functions without Next, for scripts and the command line: `planParallelS
 ## 100 % local mode
 
 For deployments where nothing may leave the network (e.g. a VM next to GPU servers running vLLM —
-see [the 100 % local GPU VM guide](docs/local-gpu-vm.md)). Turn it on in **Réglages → 100 % local**, or force it
+see [the 100 % local GPU VM guide](docs/local-gpu-vm.md)). Turn it on in **Réglages → 100 % local** (or `millikin local on`), or force it
 with `MILLIKIN_LOCAL_ONLY=1` (then locked in the interface). Off by default; when off nothing changes.
 
 When on, the engine itself refuses at call time (not just in the interface), with an explicit error such as
@@ -247,12 +269,13 @@ When on, the engine itself refuses at call time (not just in the interface), wit
   Chats, embeddings, model sync and the OpenAI-compatible proxy all go through this check.
 - **Web search** through local SearXNG only (no DuckDuckGo fallback, whatever the setting); **page reading and API calls**
   only to local or allowlisted hosts, every redirect checked; **MCP servers** over http/sse only when local.
+- **Model catalogue resync** (Machine page, `millikin models sync`) is refused: the catalogue already on disk stays in use.
 - **Agent processes** (shell commands, stdio MCP servers) get `HTTP(S)_PROXY` / `ALL_PROXY` pointing to a closed port,
   `NO_PROXY` for the local network and the allowlist, and `npm_config_registry` when an internal registry is set.
 - **Model downloads** (`ollama pull`) stay possible on your explicit action, with a warning; they can be refused once set up.
 
 A permanent badge (green / orange) and the compliance report list providers, default models, agents (and their projects)
-using a non-local model, MCP servers, web search and shell policy. `GET /api/tools/health` includes the same check.
+using a non-local model, MCP servers, web search and shell policy (`millikin local status`). `GET /api/tools/health` and `millikin doctor` include the same check.
 
 **Limits.** The mode is an application-level guard, not a network boundary: a program started by an agent that ignores proxy
 variables, the model servers themselves (vLLM, Ollama, SearXNG) and a "local" relay to a cloud API (LiteLLM…) can still reach

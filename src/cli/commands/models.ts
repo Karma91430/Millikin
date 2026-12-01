@@ -6,7 +6,8 @@ import { c, CliError, EXIT, fields, info, out, print, printJson, table, usageErr
 import type { CommandGroup, Ctx } from "../core/registry";
 import { arg, choose, flag, int, pick, str } from "../core/util";
 
-async function findProvider(ctx: Ctx, ref: string): Promise<Row> {
+/** A provider by slug, id or name. */
+export async function findProvider(ctx: Ctx, ref: string): Promise<Row> {
   const rows = await ctx.backend.list("providers");
   return rows.find((p) => p.slug === ref) ?? pick(rows, ref, "Fournisseur");
 }

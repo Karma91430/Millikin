@@ -54,8 +54,12 @@ export function loadCatalog(dataDir: string): { models: CatalogModel[]; info: Ca
   return { models: mergeCatalog([]), info: { origin: "none", counts: {}, total: CURATED.length, curated: CURATED.length } };
 }
 
-/** Resyncs the catalogue from the public sources into the data folder (pages cached there, so a rerun resumes). */
-export function syncCatalog(dataDir: string, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<SyncResult> {
+/** Resyncs the catalogue from the public sources into the data folder (pages cached there, so a rerun resumes). Refused in 100 % local mode. */
+export async function syncCatalog(dataDir: string, onProgress?: (message: string) => void, signal?: AbortSignal): Promise<SyncResult> {
+  // Loaded on demand: the catalogue itself (and its tests) needs no database.
+  const { canReachInternet, LocalOnlyError } = await import("./localOnly");
+  const net = canReachInternet("la mise à jour du catalogue de modèles");
+  if (!net.ok) throw new LocalOnlyError(net.error);
   return syncModelCatalog({ outFile: catalogFile(dataDir), cacheDir: path.join(dataDir, "model-catalog-cache"), onProgress, signal });
 }
 

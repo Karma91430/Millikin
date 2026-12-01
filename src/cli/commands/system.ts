@@ -178,8 +178,9 @@ async function doctor(ctx: Ctx) {
     const embedIssue = usable(s.embedding_model);
     add("Modèle par défaut", !chatIssue, s.default_model + (chatIssue ? ` — ${chatIssue} (millikin models default <modèle> ou millikin setup vllm)` : ""), true);
     add("Modèle d'embedding", !embedIssue, s.embedding_model + (embedIssue ? ` — ${embedIssue} : bases de connaissances (RAG) indisponibles` : ""));
-    const h = (await ctx.backend.health()) as { checks: Record<string, { ok: boolean; detail: string }> };
+    const h = (await ctx.backend.health()) as { checks: Record<string, { ok: boolean; detail: string }>; local_only?: { enabled: boolean } };
     add("Ollama", h.checks.ollama.ok ? true : null, h.checks.ollama.detail);
+    if (h.checks.local_only) add("100 % local", !h.checks.local_only.ok ? false : h.local_only?.enabled ? true : null, h.checks.local_only.detail + (h.checks.local_only.ok ? "" : " — millikin local status"));
     // A GPU machine without Ollama: suggest the vLLM server answering on its usual port (never configured silently).
     if (!h.checks.ollama.ok && ctx.backend.mode === "local" && !providers.some((p) => p.type === "openai" && String(p.base_url).includes(":8000"))) {
       const vllm = await fetch(`${VLLM_DEFAULT_URL}/models`, { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false);
@@ -293,7 +294,7 @@ export const systemGroup: CommandGroup = {
     {
       name: "doctor",
       usage: "doctor",
-      summary: "Vérifier l'installation : Node, base, fournisseurs, modèles, Ollama, SearXNG, outils",
+      summary: "Vérifier l'installation : Node, base, fournisseurs, modèles, Ollama, 100 % local, SearXNG, outils",
       description: "Code de sortie 0 si rien de bloquant, 1 sinon (6 si le serveur est injoignable). Teste chaque fournisseur actif (ce qui resynchronise sa liste de modèles, comme le bouton Tester du web).",
       run: doctor,
     },

@@ -206,19 +206,37 @@ export const VLLM_TOPIC = {
   title: "Setup 100 % vLLM (VM GPU)",
   text: `Sur une machine GPU sans Ollama, Millikin peut tout faire passer par un serveur vLLM (API compatible OpenAI). Les modèles se désignent toujours par fournisseur/modèle : après le setup, default_model vaut par exemple vllm/Qwen/Qwen3-32B.
 
-1. Servir un modèle de chat (avec appels d'outils) et, si possible, un modèle d'embedding :
-  vllm serve Qwen/Qwen3-32B --port 8000 --enable-auto-tool-choice --tool-call-parser hermes
-  vllm serve Qwen/Qwen3-Embedding-0.6B --port 8001 --task embed
-(selon la version de vLLM, --runner pooling remplace --task embed).
+1. Choisir les modèles pour la mémoire GPU de la VM (rien n'est téléchargé) :
+  millikin models recommend --backend vllm --catalog full
+  millikin models search --backend vllm --budget 640 --role lead --fits --sort quality
+  millikin models info Qwen/Qwen3-32B-FP8
 
-2. Brancher Millikin dessus. La clé, seulement si vLLM a été lancé avec --api-key, vient d'une variable d'environnement, jamais de la ligne de commande :
+2. Télécharger et servir les poids Hugging Face avec l'outil du dépôt (Python 3.9+, huggingface_hub ; HF_TOKEN pour les modèles à accès restreint, MODELS_DIR pour le volume) :
+  python3 scripts/hf-models/hfmodels.py doctor
+  python3 scripts/hf-models/hfmodels.py list --fits
+  python3 scripts/hf-models/hfmodels.py info Qwen/Qwen3-32B-FP8
+  python3 scripts/hf-models/hfmodels.py download Qwen/Qwen3-32B-FP8
+  python3 scripts/hf-models/hfmodels.py serve Qwen/Qwen3-32B-FP8 --tp 8
+  python3 scripts/hf-models/hfmodels.py serve qwen3-embedding-0.6b
+  python3 scripts/hf-models/hfmodels.py smoke --url http://127.0.0.1:8000/v1
+serve lance vLLM (Docker si présent) avec l'analyseur d'appels d'outils de la famille du modèle, sur le port 8000 ; les modèles d'embedding sur le port 8001. gguf convertit en GGUF pour Ollama (llama.cpp). Sans l'outil : vllm serve <modèle> --port 8000 --enable-auto-tool-choice --tool-call-parser hermes.
+
+3. Brancher Millikin dessus. La clé, seulement si vLLM a été lancé avec --api-key, vient d'une variable d'environnement, jamais de la ligne de commande :
   export VLLM_API_KEY=…
-  millikin setup vllm --url http://127.0.0.1:8000/v1 --api-key-env VLLM_API_KEY --chat Qwen/Qwen3-32B --embed http://127.0.0.1:8001/v1
-
-3. Vérifier, puis désactiver Ollama s'il ne sert pas :
+  millikin setup vllm --url http://127.0.0.1:8000/v1 --api-key-env VLLM_API_KEY --chat Qwen/Qwen3-32B-FP8 --embed http://127.0.0.1:8001/v1
   millikin setup show
   millikin providers disable ollama
+
+4. Régler le parallélisme d'après le serveur, puis mesurer ce qui paie vraiment :
+  millikin parallel auto --provider vllm
+  millikin parallel probe vllm
+  millikin parallel on
+  millikin loadtest parallel run --preset dgx --provider vllm
   millikin models speed --provider vllm --concurrency 8
+
+5. Fermer la VM au reste du monde (et ajouter un pare-feu, voir millikin help local) :
+  millikin local on
+  millikin local status
 
 Sans modèle d'embedding, tout marche sauf la recherche dans les bases de connaissances (RAG) : setup vllm le signale.`,
 };

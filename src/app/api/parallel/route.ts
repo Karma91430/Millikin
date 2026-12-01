@@ -1,7 +1,6 @@
 import { withAccess } from "@/lib/access";
-import { autoRows } from "@/lib/concurrency";
-import { get, list, type Provider } from "@/lib/db";
-import { autoEstimate, clearAutoLimit, concurrencyOverview, PROBE_RULE, probeProvider } from "@/lib/parallel";
+import { get, type Provider } from "@/lib/db";
+import { autoEstimate, clearAutoLimit, parallelOverview, probeProvider } from "@/lib/parallel";
 
 /**
  * Parallel mode limits (the on/off switch and max agents are ordinary settings, the manual provider limit a
@@ -10,9 +9,7 @@ import { autoEstimate, clearAutoLimit, concurrencyOverview, PROBE_RULE, probePro
  *       estimated are estimated first (hardware + model + what the server exposes).
  */
 async function handleGET() {
-  const missing = list<Provider>("providers").filter((p) => p.enabled && !autoRows(p.id).some((r) => r.source === "estimated"));
-  if (missing.length) await autoEstimate().catch(() => null);
-  return Response.json({ ...concurrencyOverview(), probeRule: PROBE_RULE });
+  return Response.json(await parallelOverview());
 }
 
 /** auto {providerId?} · probe {providerId, model} · reset {providerId, source?} */

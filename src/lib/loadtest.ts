@@ -24,9 +24,9 @@
 import os from "node:os";
 import { benchBusy, deleteBenchBatch, ensureBenchTeam, listBenchRuns, startBench, stopBench, waitForBench, type BenchConfig, type BenchRun } from "./bench";
 import { BENCH_SCENARIOS, BENCH_TEAM_SIZES, benchTeam } from "./benchScenarios";
-import { db, getSettings, list, newId, now, type Provider } from "./db";
+import { db, getSettings, list, measuredSpeeds, newId, now, type Provider } from "./db";
 import { ollamaBase, ollamaHeaders } from "./gateway";
-import { assess, detectHardware, type Assessment, type Fit, type Hardware } from "./machine";
+import { detectHardware, library, missingForRoles, recommendForRoles, type Assessment, type Fit, type Hardware, type LibraryModel, type MissingModel, type Role, type RoleRecommendation } from "./machine";
 import { BUILTIN_PROFILES } from "./profiles";
 import { type Rigor } from "./rigor";
 
@@ -76,13 +76,9 @@ export type LoadTestEvent =
 
 export type LoadTestRunStatus = "running" | "done" | "error" | "stopped";
 
-export type Role = "lead" | "builder" | "reviewer" | "embedding";
 /** Model used for a role in this test. */
 export type RoleChoice = { role: Role; model?: string; installed: boolean; sizeGB?: number; fit?: Fit; tokensPerSec?: number };
 export type RolePicks = Record<Role, RoleChoice>;
-/** Same shapes as RoleRecommendation / MissingModel of machine.ts (model library). */
-export type RoleRecommendation = { role: Role; best?: { name: string; why: string }; lighter?: { name: string; why: string }; ambitious?: { name: string; why: string }; installed?: string };
-export type MissingModel = { name: string; sizeGB: number; needGB: number; fit: Fit; for: { role: Role; pick: "best" | "lighter" | "ambitious" }[]; pull: string };
 
 export type ModelMeasure = {
   model: string;
@@ -201,63 +197,10 @@ export type LoadTestSummary = { id: string; status: LoadTestRunStatus; created_a
 
 // ---------------------------------------------------------------- library check (stage b)
 
-const ROLES: Role[] = ["lead", "builder", "reviewer", "embedding"];
-/** Role → what a model must offer: lead = general/reasoning with tools, builder = code/general with tools, reviewer = general, embedding. */
-const ROLE_RULES: Record<Role, { uses: Assessment["uses"]; tools: boolean }> = {
-  lead: { uses: ["general", "reasoning"], tools: true },
-  builder: { uses: ["code", "general"], tools: true },
-  reviewer: { uses: ["general"], tools: false },
-  embedding: { uses: ["embedding"], tools: false },
-};
-const quality = (m: Assessment) => (m.totalParams ?? m.params) + (m.tools ? 2 : 0);
-const whyOf = (m: Assessment, lead: string) => [lead, m.tools && "outils", m.tokensPerSec && `≈ ${m.tokensPerSec} tok/s estimés`, `${m.needGB} Go en mémoire`].filter(Boolean).join(" · ");
-
-// Local stand-ins for recommendForRoles / missingForRoles of machine.ts (model library, another branch), with
-// the same signatures and return shapes, built on assess() only.
-function recommendForRolesLocal(list: Assessment[]): RoleRecommendation[] {
-  return ROLES.map((role) => {
-    const rule = ROLE_RULES[role];
-    const byQuality = (a: Assessment, b: Assessment) => quality(b) - quality(a);
-    const candidates = list.filter((m) => m.uses.some((u) => rule.uses.includes(u)) && (!rule.tools || m.tools));
-    const smooth = candidates.filter((m) => m.fit === "smooth").sort(byQuality);
-    const best = smooth[0];
-    const lighter = best && smooth.filter((m) => m !== best && m.needGB <= best.needGB * 0.8)[0];
-    const ambitious = candidates.filter((m) => m.fit === "tight").sort(byQuality)[0];
-    const installed = candidates.filter((m) => m.installed && m.fit !== "too_big").sort(byQuality)[0];
-    return {
-      role,
-      best: best && { name: best.name, why: whyOf(best, "meilleur choix fluide") },
-      lighter: lighter && { name: lighter.name, why: whyOf(lighter, "plus léger") },
-      ambitious: ambitious && { name: ambitious.name, why: whyOf(ambitious, "meilleur mais serré en mémoire") },
-      installed: installed?.name,
-    };
-  });
-}
-function missingForRolesLocal(list: Assessment[]): MissingModel[] {
-  const byName = new Map(list.map((m) => [m.name, m]));
-  const out = new Map<string, MissingModel>();
-  for (const r of recommendForRolesLocal(list))
-    for (const pick of ["best", "lighter", "ambitious"] as const) {
-      const m = r[pick] && byName.get(r[pick].name);
-      if (!m || m.installed) continue;
-      const entry = out.get(m.name) ?? { name: m.name, sizeGB: m.sizeGB, needGB: m.needGB, fit: m.fit, for: [], pull: `ollama pull ${m.name}` };
-      entry.for.push({ role: r.role, pick });
-      out.set(m.name, entry);
-    }
-  return [...out.values()];
-}
-
-/**
- * Model library for this machine: catalogue models assessed, recommendations per role and missing models.
- * À REBRANCHER à l'intégration de la bibliothèque de modèles (machine.ts) : remplacer le corps par
- *   const models = library(hw, numCtx, installed);
- *   return { models, recs: recommendForRoles(models), missing: missingForRoles(models) };
- * puis supprimer recommendForRolesLocal / missingForRolesLocal et les types RoleRecommendation / MissingModel
- * locaux (importés de machine.ts). Le reste du module ne dépend que de ces formes.
- */
-export function roleLibrary(hw: Hardware, numCtx: number, installed: string[]): { models: Assessment[]; recs: RoleRecommendation[]; missing: MissingModel[] } {
-  const models = assess(hw, numCtx, installed);
-  return { models, recs: recommendForRolesLocal(models), missing: missingForRolesLocal(models) };
+/** Model library for this machine (machine.ts): catalogue models judged with the measured speeds, recommendations per role and missing models. */
+export function roleLibrary(hw: Hardware, numCtx: number, installed: string[]): { models: LibraryModel[]; recs: RoleRecommendation[]; missing: MissingModel[] } {
+  const models = library(hw, numCtx, installed, measuredSpeeds());
+  return { models, recs: recommendForRoles(models), missing: missingForRoles(models) };
 }
 
 /** Model per role for the test: the recommended one (`best`), or the best installed one (`installed`). */

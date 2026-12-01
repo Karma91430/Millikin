@@ -1,9 +1,8 @@
 // Can the agent tools actually work on this machine? (shared by the diagnostics page and `millikin doctor`)
 import { execFile } from "node:child_process";
 import { getSettings, list, type Provider } from "./db";
-import { ollamaBase, ollamaHeaders } from "./gateway";
-import { localOnlyDoctor, providerAllowed } from "./localOnly";
-import { assess, detectHardware, recommend } from "./machine";
+import { ollamaBase } from "./gateway";
+import { localOnlyDoctor } from "./localOnly";
 
 export type Check = { ok: boolean; detail: string };
 
@@ -47,43 +46,5 @@ export async function toolsHealth() {
       http_request: true,
       run_command: node.ok || python.ok || git.ok,
     },
-  };
-}
-
-/** Hardware, Ollama state and model recommendations for this machine (same figures as the Machine page). */
-export async function machineReport() {
-  const hardware = await detectHardware();
-  const s = getSettings();
-  const numCtx = Number(s.num_ctx) || 16384;
-  const found = list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
-  const p = found && (await providerAllowed(found)) ? found : undefined;
-  let installed: { name: string; size: number; parameter_size?: string }[] = [];
-  let loaded: { name: string; size: number; size_vram: number }[] = [];
-  let version: string | undefined;
-  let ollamaError: string | undefined;
-  if (p) {
-    const base = ollamaBase(p);
-    const h = ollamaHeaders(p);
-    try {
-      const [tags, ps, v] = await Promise.all([
-        fetch(`${base}/api/tags`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
-        fetch(`${base}/api/ps`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()),
-        fetch(`${base}/api/version`, { headers: h, signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch(() => ({})),
-      ]);
-      installed = (tags.models ?? []).map((m: { name: string; size: number; details?: { parameter_size?: string } }) => ({ name: m.name, size: m.size, parameter_size: m.details?.parameter_size }));
-      loaded = (ps.models ?? []).map((m: { name: string; size: number; size_vram: number }) => ({ name: m.name, size: m.size, size_vram: m.size_vram }));
-      version = v.version;
-    } catch (e) {
-      ollamaError = e instanceof Error ? e.message : String(e);
-    }
-  } else ollamaError = "Aucun hôte Ollama configuré";
-  const models = assess(hardware, numCtx, installed.map((m) => m.name));
-  return {
-    hardware,
-    numCtx,
-    defaults: { chat: s.default_model.replace(/^ollama\//, ""), embedding: s.embedding_model.replace(/^ollama\//, "") },
-    ollama: { version, installed, loaded, error: ollamaError },
-    models,
-    recommendations: recommend(models),
   };
 }

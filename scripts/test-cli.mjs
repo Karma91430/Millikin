@@ -17,7 +17,7 @@ delete env.MILLIKIN_SERVER;
 let passed = 0;
 let failed = 0;
 const run = (args, opts = {}) => {
-  const r = spawnSync(process.execPath, [bin, ...args], { env: { ...env, ...opts.env }, input: opts.input ?? "", encoding: "utf8", timeout: opts.timeout ?? 120_000 });
+  const r = spawnSync(process.execPath, [bin, ...args], { env: { ...env, ...opts.env }, cwd: opts.cwd, input: opts.input ?? "", encoding: "utf8", timeout: opts.timeout ?? 120_000 });
   return { code: r.status, out: r.stdout, err: r.stderr };
 };
 function test(name, fn) {
@@ -49,7 +49,7 @@ if (!fs.existsSync(path.join(root, "dist", "cli", "millikin.mjs"))) {
 test("help: overview lists every group, fits in 80 columns", () => {
   const r = run(["help"]);
   ok(r);
-  for (const g of ["Discussion", "Projets", "Board (tâches)", "Sprints", "Exécutions", "Agents et équipes", "Modèles et fournisseurs", "Configuration", "Connaissances et compétences", "Système", "Options globales"]) expect(r.out.includes(g), `groupe absent : ${g}`);
+  for (const g of ["Discussion", "Projets", "Board (tâches)", "Sprints", "Exécutions", "Agents et équipes", "Modèles et fournisseurs", "Configuration", "Connaissances et compétences", "Système", "Bibliothèque de modèles", "Bench et charge", "Parallélisme", "100 % local", "Options globales"]) expect(r.out.includes(g), `groupe absent : ${g}`);
   const long = r.out.split("\n").filter((l) => [...l].length > 80);
   expect(!long.length, `lignes > 80 colonnes :\n${long.join("\n")}`);
 });
@@ -63,7 +63,7 @@ test("help --all and /help unroll topics and every command", () => {
   for (const args of [["help", "--all"], ["/help"]]) {
     const r = run(args);
     ok(r);
-    for (const t of ["Concepts", "Modes", "Variables d'environnement", "Démarrer l'app web / déployer", "Codes de sortie", "Setup 100 % vLLM (VM GPU)", "millikin task run <tâche>", "millikin serve", "Exemples"]) expect(r.out.includes(t), `${args.join(" ")} : « ${t} » absent`);
+    for (const t of ["Concepts", "Modes", "Variables d'environnement", "Démarrer l'app web / déployer", "Codes de sortie", "Setup 100 % vLLM (VM GPU)", "Parallélisme : mode, limites, balayage", "Mode 100 % local", "millikin loadtest parallel run", "millikin task run <tâche>", "millikin serve", "Exemples"]) expect(r.out.includes(t), `${args.join(" ")} : « ${t} » absent`);
     const long = r.out.split("\n").filter((l) => [...l].length > 80);
     expect(!long.length, `lignes > 80 colonnes :\n${long.slice(0, 5).join("\n")}`);
   }
@@ -71,14 +71,19 @@ test("help --all and /help unroll topics and every command", () => {
 
 test("help: every command and topic has a page", () => {
   const overview = run(["help"]).out;
-  const names = [...overview.matchAll(/^ {2}([a-z]+(?: [a-z]+)?) {2,}/gm)].map((m) => m[1]);
+  const names = [...overview.matchAll(/^ {2}([a-z]+(?: [a-z]+){0,2}) {2,}/gm)].map((m) => m[1]);
   expect(names.length > 60, `seulement ${names.length} commandes trouvées`);
+  for (const n of ["models library", "models search", "models recommend", "models missing", "models info", "models sync", "loadtest plan", "loadtest run", "loadtest export", "loadtest parallel plan", "loadtest parallel run", "loadtest parallel rm", "parallel show", "parallel probe", "parallel max", "local status", "local allow"])
+    expect(names.includes(n), `absente de l'aperçu : ${n}`);
   for (const n of names) {
     const r = run(["help", ...n.split(" ")]);
     ok(r);
     expect(r.out.trim().length > 0, `aide vide : ${n}`);
   }
-  for (const t of ["concepts", "modes", "env", "serve", "vllm", "codes"]) ok(run(["help", t]));
+  for (const t of ["concepts", "modes", "env", "serve", "vllm", "parallel", "local", "codes"]) ok(run(["help", t]));
+  const vllm = run(["help", "vllm"]).out;
+  for (const w of ["setup vllm", "parallel auto", "parallel probe", "--preset dgx", "local on", "hfmodels.py download", "hfmodels.py serve", "hfmodels.py smoke"]) expect(vllm.includes(w), `help vllm : « ${w} » absent`);
+  for (const t of ["local", "parallel", "codes", "env"]) expect(!run(["help", t]).out.split("\n").some((l) => [...l].length > 80), `help ${t} > 80 colonnes`);
   const r = run(["task", "run", "--help"]);
   ok(r);
   expect(r.out.includes("millikin task run <tâche>") && r.out.includes("Options"), "task run --help");
@@ -262,7 +267,7 @@ test("stale lock (dead process, or expired) is taken over", () => {
 // the highest number of simultaneous chat requests and the last Authorization header.
 const FAKE = `
 const http = require("node:http");
-let inflight = 0, maxInflight = 0, lastAuth = "";
+let inflight = 0, maxInflight = 0, lastAuth = "", pulls = 0, catalogPolls = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 http.createServer(async (req, res) => {
   let body = "";
@@ -271,7 +276,16 @@ http.createServer(async (req, res) => {
   const noembed = req.url.startsWith("/noembed");
   const url = req.url.replace(/^\\/noembed/, "");
   const json = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
-  if (url === "/stats") return json({ maxInflight, lastAuth });
+  if (url === "/stats") return json({ maxInflight, lastAuth, pulls });
+  // An Ollama host with no model installed (load test plans: every recommended model is missing).
+  if (url === "/ollama/api/tags" || url === "/ollama/api/ps") return json({ models: [] });
+  if (url === "/ollama/api/version") return json({ version: "0.0.0-fake" });
+  if (url === "/ollama/api/pull") { pulls++; res.writeHead(500); return res.end("{}"); }
+  // The catalogue resync route of a Millikin server (models sync --server), finished on the second poll.
+  if (url === "/api/machine/catalog") {
+    const done = req.method === "GET" && ++catalogPolls >= 1;
+    return json({ sync: { running: !done, progress: ["vLLM : 10 architectures", ...(done ? ["42 modèles écrits"] : [])], ...(done ? { result: { file: "x", generatedAt: "2026-01-01", models: 42, counts: { models: 42, ollama: 30, huggingface: 20, both: 8 }, requests: 7, cached: 1, errors: [], seconds: 3 } } : {}) } });
+  }
   if (url === "/v1/models") return json({ data: ["fake-chat", "fake-nousage", ...(noembed ? [] : ["fake-embed"])].map((id) => ({ id })) });
   if (url === "/v1/embeddings") return json({ data: [{ embedding: [0.1, 0.2, 0.3] }], usage: { prompt_tokens: 1 } });
   if (url === "/v1/chat/completions") {
@@ -348,6 +362,182 @@ test("doctor flags a default model whose provider is disabled", () => {
   expect(/Modèle par défaut.*absent ou désactivé.*setup vllm/.test(r.out), r.out);
   ok(run(["providers", "enable", "ollama"]));
   ok(run(["settings", "set", "default_model", "--reset"]));
+});
+
+// ---------------------------------------------------------------- model library, load test, parallel mode, 100 % local
+
+// Ollama of the test database: the fake host above (nothing installed, pulls counted and refused).
+const sql = (query, ...args) => {
+  const d = new DatabaseSync(dbFile);
+  const r = d.prepare(query).all(...args);
+  d.close();
+  return r;
+};
+sql("UPDATE providers SET base_url = ? WHERE slug = 'ollama'", `${fakeUrl}/ollama`);
+
+test("models library: table and --json, filters, sort, invalid values", () => {
+  const r = run(["models", "library"]);
+  ok(r);
+  expect(/MODÈLE.*VERDICT.*DÉBIT/.test(r.out) && /fluide|juste|trop gros/.test(r.out), r.out.slice(0, 400));
+  const all = json(run(["models", "library", "--json"]));
+  expect(all.models.length >= 40 && all.models.every((m) => !m.estimated && m.needGB > 0 && ["smooth", "tight", "too_big"].includes(m.fit)), `noyau vérifié : ${all.models.length}`);
+  const fits = json(run(["models", "library", "--fits", "--role", "builder", "--sort", "size", "--json"])).models;
+  expect(fits.every((m) => m.fit !== "too_big" && m.roles.includes("builder")), "filtres --fits --role");
+  expect(fits.every((m, i) => !i || fits[i - 1].sizeGB <= m.sizeGB), "tri par taille");
+  expect(json(run(["models", "library", "--limit", "3", "--json"])).models.length === 3, "--limit");
+  expect(json(run(["models", "library", "--catalog", "full", "--limit", "200", "--json"])).total > all.total, "--catalog full");
+  ok(run(["models", "library", "--sort", "popularity"]), 2);
+  ok(run(["models", "library", "--role", "chef"]), 2);
+});
+
+test("models recommend and missing: per role, with commands, nothing pulled", () => {
+  const r = run(["models", "recommend"]);
+  ok(r);
+  expect(r.out.includes("Premiers contacts (lead)") && r.out.includes("plus léger") && r.out.includes("déjà installé"), r.out.slice(0, 400));
+  const rec = json(run(["models", "recommend", "--json"]));
+  expect(rec.roles.map((x) => x.role).join() === "lead,builder,reviewer,embedding" && rec.roles.every((x) => x.best?.why), JSON.stringify(rec.roles[0]));
+  const vllm = json(run(["models", "recommend", "--backend", "vllm", "--catalog", "full", "--json"]));
+  expect(vllm.backend === "vllm", "moteur vllm");
+  const m = json(run(["models", "missing", "--json"]));
+  expect(m.missing.length > 0 && m.missing.every((x) => x.pull.startsWith("ollama pull ")) && m.totalGB > 0, JSON.stringify(m).slice(0, 300));
+  const q = run(["models", "missing", "-q"]);
+  ok(q);
+  expect(q.out.trim().split("\n").every((l) => l.startsWith("ollama pull ")), q.out);
+  expect(fakeStats().pulls === 0, "aucun téléchargement");
+});
+
+test("models search and info: whole catalogue from the committed snapshot, from any folder", () => {
+  const s = json(run(["models", "search", "qwen", "coder", "--limit", "5", "--json"], { cwd: os.tmpdir() }));
+  expect(s.total > 0 && s.items.length <= 5 && s.items.every((m) => /qwen/i.test(JSON.stringify(m)) && /coder/i.test(JSON.stringify(m))), `recherche : ${s.total}`);
+  expect(s.catalog.origin === "snapshot" && s.catalog.total > 1000, JSON.stringify(s.catalog));
+  const hf = json(run(["models", "search", "--source", "huggingface", "--backend", "vllm", "--budget", "640", "--sort", "quality", "--page", "2", "--limit", "10", "--json"]));
+  expect(hf.modelMemoryGB === 640 && hf.page === 2 && hf.items.every((m) => m.backends.includes("vllm")), JSON.stringify({ mem: hf.modelMemoryGB, page: hf.page }));
+  ok(run(["models", "search", "--curated", "--estimated"]), 2);
+  const t = run(["models", "search", "llama", "--estimated"]);
+  ok(t);
+  expect(t.out.includes("LICENCE") && t.out.includes("est."), t.out.slice(0, 300));
+  const info = json(run(["models", "info", "qwen3:8b", "--json"], { cwd: os.tmpdir() }));
+  expect(info.name === "qwen3:8b" && info.sources.some((x) => x.commands.includes("ollama pull qwen3:8b")) && info.sources.some((x) => x.kind === "huggingface" && x.commands.some((c) => c.includes("hfmodels.py download"))), JSON.stringify(info.sources?.[0]));
+  expect(Array.isArray(info.placements), "place dans les recommandations");
+  const h = run(["models", "info", "Qwen/Qwen3-8B"]);
+  ok(h);
+  expect(h.out.includes("Sources") && h.out.includes("Recommandations"), h.out.slice(0, 300));
+  ok(run(["models", "info", "modele-qui-n-existe-pas"]), 3);
+});
+
+test("models sync: refused in 100 % local mode, followed on a server (simulated API)", () => {
+  const r = run(["models", "sync"], { env: { MILLIKIN_LOCAL_ONLY: "1" } });
+  ok(r, 7);
+  expect(/100 % local/.test(r.err), r.err);
+  const s = run(["models", "sync", "--server", fakeUrl]);
+  ok(s);
+  expect(/42 modèles/.test(s.out) && /7 requête/.test(s.out), s.out + s.err);
+  expect(json(run(["models", "sync", "--server", fakeUrl, "--json"])).models === 42, "--json");
+});
+
+test("loadtest plan: dry run of 3/5/8, nothing started", () => {
+  const plan = json(run(["loadtest", "plan", "--sizes", "3,5,8", "--json"]));
+  expect(plan.teams.map((t) => t.size).join() === "3,5,8" && plan.estimate.perSize.length === 3, JSON.stringify(plan.teams));
+  expect(plan.pulls.length > 0 && plan.pullTotalGB > 0, "modèles recommandés à télécharger (Ollama vide)");
+  const r = run(["loadtest", "plan", "--sizes", "3,5,8"]);
+  ok(r);
+  expect(r.out.includes("Téléchargements") && r.out.includes("Rien n'a été lancé"), r.out);
+  const custom = json(run(["loadtest", "plan", "--quick", "--models", "lead=vllm/fake-chat", "--json"]));
+  expect(custom.models.lead === "vllm/fake-chat" && custom.models.builder === "vllm/fake-chat" && !custom.pulls.length && custom.quick, JSON.stringify(custom.models));
+  ok(run(["loadtest", "plan", "--sizes", "4"]), 2);
+  ok(run(["loadtest", "plan", "--models", "chef=x"]), 2);
+  expect(sql("SELECT COUNT(*) AS n FROM loadtest_runs")[0].n === 0, "aucun test enregistré");
+});
+
+test("loadtest run: downloads refused without confirmation outside a terminal", () => {
+  const r = run(["loadtest", "run", "--sizes", "3"]);
+  ok(r, 2);
+  expect(/--yes-pull/.test(r.err) && /Rien n'a été téléchargé/.test(r.err), r.err);
+  expect(fakeStats().pulls === 0 && sql("SELECT COUNT(*) AS n FROM loadtest_runs")[0].n === 0, "rien de lancé ni téléchargé");
+});
+
+test("loadtest reports, show, export, stop, rm: empty store and exit codes", () => {
+  expect(json(run(["loadtest", "reports", "--json"])).length === 0, "aucun rapport");
+  ok(run(["loadtest", "status"]));
+  ok(run(["loadtest", "show", "absent123456"]), 3);
+  ok(run(["loadtest", "export", "absent123456", "--format", "json"]), 3);
+  ok(run(["loadtest", "export", "absent123456", "--format", "pdf"]), 2);
+  ok(run(["loadtest", "rm", "absent123456", "--yes"]), 3);
+  ok(run(["loadtest", "stop"]), 2);
+  ok(run(["loadtest", "parallel", "stop"]), 2);
+});
+
+test("loadtest parallel plan: presets, levels, limits; nothing started", () => {
+  const sizes = {};
+  for (const preset of ["quick", "standard", "dgx"]) {
+    const p = json(run(["loadtest", "parallel", "plan", "--preset", preset, "--model", "vllm/fake-chat", "--json"]));
+    sizes[preset] = p.n;
+    expect(p.levels[0] === 1 && p.model === "vllm/fake-chat" && p.provider.slug === "vllm", JSON.stringify(p));
+  }
+  expect(sizes.quick === 4 && sizes.standard === 16 && sizes.dgx === 32, JSON.stringify(sizes));
+  const dgx = json(run(["loadtest", "parallel", "plan", "--preset", "dgx", "--model", "vllm/fake-chat", "--json"]));
+  expect(dgx.skipped.some((x) => x.level === 64), "64 > N ignoré");
+  const custom = json(run(["loadtest", "parallel", "plan", "--n", "8", "--levels", "2,4", "--provider", "vllm", "--mode", "lead", "--json"]));
+  expect(custom.n === 8 && custom.mode === "lead" && custom.levels.includes(1), JSON.stringify(custom));
+  ok(run(["loadtest", "parallel", "plan", "--preset", "huge"]), 2);
+  ok(run(["loadtest", "parallel", "plan", "--model", "a/b", "--provider", "vllm"]), 2);
+  const r = run(["loadtest", "parallel", "plan", "--preset", "dgx", "--provider", "vllm"]);
+  ok(r);
+  expect(r.out.includes("Paliers") && r.out.includes("Rien n'a été lancé"), r.out);
+  expect(json(run(["loadtest", "parallel", "list", "--json"])).length === 0 && sql("SELECT COUNT(*) AS n FROM parallel_runs")[0].n === 0, "aucun balayage lancé");
+});
+
+test("parallel show, auto, reset, on, off, max", () => {
+  const o = json(run(["parallel", "show", "--json"]));
+  expect(o.providers.some((p) => p.slug === "vllm") && typeof o.agents.on === "boolean" && o.probeRule, JSON.stringify(o).slice(0, 300));
+  const r = run(["parallel", "show"]);
+  ok(r);
+  expect(/FOURNISSEUR.*LIMITE.*SOURCE/.test(r.out) && r.out.includes("Priorité"), r.out);
+  const est = json(run(["parallel", "auto", "--provider", "vllm", "--json"]));
+  expect(est.length === 1 && est[0].estimate.value >= 1, JSON.stringify(est));
+  expect(json(run(["parallel", "show", "--json"])).providers.find((p) => p.slug === "vllm").limit.source === "estimated", "source estimée");
+  ok(run(["parallel", "reset", "vllm", "--source", "estimated"]));
+  ok(run(["parallel", "reset", "vllm", "--source", "manual"]), 2);
+  ok(run(["parallel", "reset", "absent"]), 3);
+  ok(run(["parallel", "on"]));
+  expect(run(["settings", "get", "parallel_mode"]).out.trim() === "on", "parallel_mode on");
+  ok(run(["parallel", "max", "8"]));
+  expect(run(["settings", "get", "max_concurrent_agents"]).out.trim() === "8", "max 8");
+  expect(json(run(["parallel", "show", "--json"])).agents.maxAgents === 8, "valeur effective");
+  ok(run(["parallel", "max", "0"]), 2);
+  ok(run(["parallel", "max", "beaucoup"]), 2);
+  ok(run(["parallel", "max", "auto"]));
+  ok(run(["parallel", "off"]));
+  expect(run(["settings", "get", "parallel_mode"]).out.trim() === "off", "parallel_mode off");
+});
+
+test("local status, on, off, allow, disallow; doctor reports the mode", () => {
+  const s = json(run(["local", "status", "--json"]));
+  expect(s.enabled === false && s.locked === false && Array.isArray(s.issues), JSON.stringify(s).slice(0, 200));
+  ok(run(["local", "on"]));
+  const on = run(["local", "status"]);
+  expect(/100 % local : actif/.test(on.out) && on.out.includes("Accès externes encore possibles"), on.out);
+  expect(json(run(["local", "status", "--json"])).enabled === true, "activé");
+  ok(run(["local", "allow", "10.8.0.0/16"]));
+  ok(run(["local", "allow", "gpu.exemple.fr"]));
+  expect(run(["settings", "get", "local_allowlist"]).out.trim() === "10.8.0.0/16, gpu.exemple.fr", run(["settings", "get", "local_allowlist"]).out);
+  ok(run(["local", "allow", "deux entrées"]), 2);
+  ok(run(["local", "disallow", "absent.lan"]), 3);
+  ok(run(["local", "disallow", "10.8.0.0/16"]));
+  expect(json(run(["local", "status", "--json"])).allowlist.join() === "gpu.exemple.fr", "retiré");
+  expect(/100 % local/.test(run(["doctor"]).out), "doctor");
+  ok(run(["local", "off"]));
+  expect(json(run(["local", "status", "--json"])).enabled === false, "désactivé");
+});
+
+test("MILLIKIN_LOCAL_ONLY=1 locks the mode: local off exits 8", () => {
+  const lockedEnv = { env: { MILLIKIN_LOCAL_ONLY: "1" } };
+  const st = json(run(["local", "status", "--json"], lockedEnv));
+  expect(st.enabled && st.locked, JSON.stringify(st).slice(0, 200));
+  const r = run(["local", "off"], lockedEnv);
+  ok(r, 8);
+  expect(/verrouillé/.test(r.err) && /MILLIKIN_LOCAL_ONLY/.test(r.err), r.err);
+  ok(run(["local", "on"], lockedEnv));
 });
 
 fake.kill();
