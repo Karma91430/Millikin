@@ -208,3 +208,34 @@ export function startSprintReview(sprintId: string, analytics?: SprintAnalytics)
     },
   );
 }
+
+/**
+ * start: one active sprint per project · close: unfinished tasks move to the next planned sprint (or the
+ * backlog), then the first contacts review it in the background.
+ */
+export function sprintAction(id: string, action: "start" | "close") {
+  const sprint = get<Sprint>("sprints", id);
+  if (!sprint) throw new Error("Sprint introuvable");
+  const siblings = list<Sprint>("sprints").filter((s) => s.project_id === sprint.project_id);
+  if (action === "start") {
+    const active = siblings.find((s) => s.status === "active" && s.id !== id);
+    if (active) throw new Error(`Clôture d'abord « ${active.name} »`);
+    const today = new Date().toISOString().slice(0, 10);
+    return { sprint: upsert<Sprint>("sprints", { id, status: "active", start_date: sprint.start_date || today }) };
+  }
+  // Figures first: closing moves the unfinished tasks out of the sprint.
+  const analytics = sprintAnalytics(sprint);
+  const next = siblings.find((s) => s.status === "planned" && s.id !== id);
+  const open = list<Task>("tasks").filter((t) => t.sprint_id === id && t.status !== "done");
+  const move = db().prepare("UPDATE tasks SET sprint_id = ?, updated_at = ? WHERE id = ?");
+  for (const t of open) move.run(next?.id ?? "", now(), t.id);
+  const closed = upsert<Sprint>("sprints", { id, status: "done", end_date: sprint.end_date || new Date().toISOString().slice(0, 10) });
+  let review = "";
+  let run: Run | undefined;
+  try {
+    run = startSprintReview(id, analytics);
+  } catch (e) {
+    review = e instanceof Error ? e.message : String(e);
+  }
+  return { sprint: closed, moved: open.length, to: next?.name ?? "Backlog", reviewError: review || undefined, run };
+}

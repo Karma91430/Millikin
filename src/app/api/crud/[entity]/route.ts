@@ -1,7 +1,7 @@
 import { assertCanCreateProject, assertTeamSize, canSeeProject, denied, guard, guardProject, type Need, type User } from "@/lib/access";
-import { ENTITIES, get, list, remove, upsert, type Project, type Task } from "@/lib/db";
+import { ENTITIES, get, list, remove, type Project } from "@/lib/db";
+import { saveEntity, withoutBench } from "@/lib/entities";
 import { disconnectMcp } from "@/lib/mcp";
-import { closeSprintIfDone } from "@/lib/sprintreview";
 
 type Ctx = { params: Promise<{ entity: string }> };
 
@@ -23,16 +23,6 @@ function projectOf(entity: string, row: Record<string, unknown> | undefined): st
   if (entity === "projects") return String(row.id ?? "");
   if (entity === "tasks" || entity === "sprints") return String(row.project_id ?? "");
   return undefined;
-}
-
-/** Test bench projects (and their tasks and sprints) never show up in the lists. */
-function withoutBench(entity: string, rows: Record<string, unknown>[]) {
-  if (entity === "projects") return rows.filter((p) => !p.bench);
-  if (entity === "tasks" || entity === "sprints") {
-    const bench = new Set(list<Project & { bench?: string }>("projects").filter((p) => p.bench).map((p) => p.id));
-    return bench.size ? rows.filter((r) => !bench.has(String(r.project_id ?? ""))) : rows;
-  }
-  return rows;
 }
 
 function visibleRows(u: User | null, entity: string, all: Record<string, unknown>[]) {
@@ -72,12 +62,7 @@ export async function POST(req: Request, ctx: Ctx) {
       assertCanCreateProject(u);
       if (u) data.owner_id = u.id;
     }
-    if (entity === "providers" && data.api_key === "••••••••") delete data.api_key;
-    if (entity === "mcp" && data.id) await disconnectMcp(String(data.id));
-    const saved = upsert(entity, data);
-    // A ticket moved to Done by hand may complete its sprint, like one validated by a run.
-    if (entity === "tasks" && data.status === "done" && before?.status !== "done") closeSprintIfDone(saved as Task);
-    return Response.json(saved);
+    return Response.json(await saveEntity(entity, data, before));
   } catch (e) {
     return fail(e);
   }
