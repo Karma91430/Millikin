@@ -32,12 +32,12 @@ export const lockOwner = () => (g.__millikinLockOwner ??= crypto.randomUUID());
 const processLabel = () => g.__millikinProcessLabel ?? "web";
 
 export class RunLockedError extends Error {
-  constructor(
-    message: string,
-    readonly lock: RunLock,
-  ) {
+  // A plain field, not a parameter property: the test scripts run the TypeScript sources with Node's type stripping.
+  readonly lock: RunLock;
+  constructor(message: string, lock: RunLock) {
     super(message);
     this.name = "RunLockedError";
+    this.lock = lock;
   }
 }
 
