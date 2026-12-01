@@ -18,14 +18,15 @@
 // - listLoadTestReports(): LoadTestSummary[] — stored load tests, newest first.
 // - loadTestReport(id) → LoadTestReport | null; loadTestReport(id, "json" | "markdown") → string | null.
 // - deleteLoadTestReport(id): removes the report, its bench runs, hidden projects and folders.
-// - pickRoleModels(list, mode) / missingForRoles(picks): models per role (lead, builder, reviewer, embedding).
+// - roleLibrary(hw, numCtx, installed): { models, recs, missing } — models per role (lead, builder, reviewer,
+//     embedding) in the shapes of machine.ts recommendForRoles / missingForRoles; pickRoleModels(recs, models, mode).
 // - buildLoadTestReport(input), reportMarkdown(report), recommendTeamSize(rows): pure, for tests and the CLI.
 import os from "node:os";
 import { benchBusy, deleteBenchBatch, ensureBenchTeam, listBenchRuns, startBench, stopBench, waitForBench, type BenchConfig, type BenchRun } from "./bench";
 import { BENCH_SCENARIOS, BENCH_TEAM_SIZES, benchTeam } from "./benchScenarios";
 import { db, getSettings, list, newId, now, type Provider } from "./db";
 import { ollamaBase, ollamaHeaders } from "./gateway";
-import { assess, CATALOG, detectHardware, recommend, type Assessment, type Fit, type Hardware } from "./machine";
+import { assess, detectHardware, type Assessment, type Fit, type Hardware } from "./machine";
 import { BUILTIN_PROFILES } from "./profiles";
 import { type Rigor } from "./rigor";
 
@@ -76,8 +77,12 @@ export type LoadTestEvent =
 export type LoadTestRunStatus = "running" | "done" | "error" | "stopped";
 
 export type Role = "lead" | "builder" | "reviewer" | "embedding";
-export type RolePick = { role: Role; model?: string; installed: boolean; sizeGB?: number; fit?: Fit; tokensPerSec?: number };
-export type RolePicks = Record<Role, RolePick>;
+/** Model used for a role in this test. */
+export type RoleChoice = { role: Role; model?: string; installed: boolean; sizeGB?: number; fit?: Fit; tokensPerSec?: number };
+export type RolePicks = Record<Role, RoleChoice>;
+/** Same shapes as RoleRecommendation / MissingModel of machine.ts (model library). */
+export type RoleRecommendation = { role: Role; best?: { name: string; why: string }; lighter?: { name: string; why: string }; ambitious?: { name: string; why: string }; installed?: string };
+export type MissingModel = { name: string; sizeGB: number; needGB: number; fit: Fit; for: { role: Role; pick: "best" | "lighter" | "ambitious" }[]; pull: string };
 
 export type ModelMeasure = {
   model: string;
@@ -99,6 +104,8 @@ export type LoadTestPlan = {
   ollama: { available: boolean; error?: string; installed: string[]; slug?: string };
   mode: "recommended" | "installed" | "custom";
   picks: RolePicks;
+  /** Recommended models per role that are not installed (informative; only the test's own models are pulled). */
+  missing: MissingModel[];
   /** Model refs given to the bench ("slug/model"), and plain names. */
   models: { lead: string; builder: string; leadName: string; builderName: string };
   pulls: PullItem[];
@@ -181,7 +188,7 @@ export type LoadTestReport = {
   created_at: number;
   ended_at: number;
   machine: { hardware: Pick<Hardware, "os" | "arch" | "cpu" | "cores" | "ramGB" | "freeRamGB" | "gpus" | "diskFreeGB" | "acceleration" | "modelMemoryGB">; models: ModelMeasure[] };
-  library: { picks: RolePicks; missing: string[]; installed: string[] };
+  library: { picks: RolePicks; missing: MissingModel[]; installed: string[] };
   pulls: PullItem[];
   scenarios: string[];
   rigor: Rigor;
@@ -194,10 +201,8 @@ export type LoadTestSummary = { id: string; status: LoadTestRunStatus; created_a
 
 // ---------------------------------------------------------------- library check (stage b)
 
-/**
- * Role → what a model must offer. lead = general/reasoning with tools, builder = code/general with tools,
- * reviewer = general, embedding = embedding.
- */
+const ROLES: Role[] = ["lead", "builder", "reviewer", "embedding"];
+/** Role → what a model must offer: lead = general/reasoning with tools, builder = code/general with tools, reviewer = general, embedding. */
 const ROLE_RULES: Record<Role, { uses: Assessment["uses"]; tools: boolean }> = {
   lead: { uses: ["general", "reasoning"], tools: true },
   builder: { uses: ["code", "general"], tools: true },
@@ -205,36 +210,66 @@ const ROLE_RULES: Record<Role, { uses: Assessment["uses"]; tools: boolean }> = {
   embedding: { uses: ["embedding"], tools: false },
 };
 const quality = (m: Assessment) => (m.totalParams ?? m.params) + (m.tools ? 2 : 0);
+const whyOf = (m: Assessment, lead: string) => [lead, m.tools && "outils", m.tokensPerSec && `≈ ${m.tokensPerSec} tok/s estimés`, `${m.needGB} Go en mémoire`].filter(Boolean).join(" · ");
+
+// Local stand-ins for recommendForRoles / missingForRoles of machine.ts (model library, another branch), with
+// the same signatures and return shapes, built on assess() only.
+function recommendForRolesLocal(list: Assessment[]): RoleRecommendation[] {
+  return ROLES.map((role) => {
+    const rule = ROLE_RULES[role];
+    const byQuality = (a: Assessment, b: Assessment) => quality(b) - quality(a);
+    const candidates = list.filter((m) => m.uses.some((u) => rule.uses.includes(u)) && (!rule.tools || m.tools));
+    const smooth = candidates.filter((m) => m.fit === "smooth").sort(byQuality);
+    const best = smooth[0];
+    const lighter = best && smooth.filter((m) => m !== best && m.needGB <= best.needGB * 0.8)[0];
+    const ambitious = candidates.filter((m) => m.fit === "tight").sort(byQuality)[0];
+    const installed = candidates.filter((m) => m.installed && m.fit !== "too_big").sort(byQuality)[0];
+    return {
+      role,
+      best: best && { name: best.name, why: whyOf(best, "meilleur choix fluide") },
+      lighter: lighter && { name: lighter.name, why: whyOf(lighter, "plus léger") },
+      ambitious: ambitious && { name: ambitious.name, why: whyOf(ambitious, "meilleur mais serré en mémoire") },
+      installed: installed?.name,
+    };
+  });
+}
+function missingForRolesLocal(list: Assessment[]): MissingModel[] {
+  const byName = new Map(list.map((m) => [m.name, m]));
+  const out = new Map<string, MissingModel>();
+  for (const r of recommendForRolesLocal(list))
+    for (const pick of ["best", "lighter", "ambitious"] as const) {
+      const m = r[pick] && byName.get(r[pick].name);
+      if (!m || m.installed) continue;
+      const entry = out.get(m.name) ?? { name: m.name, sizeGB: m.sizeGB, needGB: m.needGB, fit: m.fit, for: [], pull: `ollama pull ${m.name}` };
+      entry.for.push({ role: r.role, pick });
+      out.set(m.name, entry);
+    }
+  return [...out.values()];
+}
 
 /**
- * Models per role for this machine. "recommended": the best model that runs smoothly (from recommend());
- * "installed": the best installed model that fits.
- * TODO(integration): à rebrancher sur recommendForRoles / missingForRoles de machine.ts (bibliothèque de
- * modèles) dès qu'ils existent : ce sera un changement d'une ligne dans cet adaptateur, le reste du module ne
- * dépend que de son type de retour (RolePicks).
+ * Model library for this machine: catalogue models assessed, recommendations per role and missing models.
+ * À REBRANCHER à l'intégration de la bibliothèque de modèles (machine.ts) : remplacer le corps par
+ *   const models = library(hw, numCtx, installed);
+ *   return { models, recs: recommendForRoles(models), missing: missingForRoles(models) };
+ * puis supprimer recommendForRolesLocal / missingForRolesLocal et les types RoleRecommendation / MissingModel
+ * locaux (importés de machine.ts). Le reste du module ne dépend que de ces formes.
  */
-export function pickRoleModels(models: Assessment[], mode: "recommended" | "installed" = "recommended"): RolePicks {
-  const recs = recommend(models);
+export function roleLibrary(hw: Hardware, numCtx: number, installed: string[]): { models: Assessment[]; recs: RoleRecommendation[]; missing: MissingModel[] } {
+  const models = assess(hw, numCtx, installed);
+  return { models, recs: recommendForRolesLocal(models), missing: missingForRolesLocal(models) };
+}
+
+/** Model per role for the test: the recommended one (`best`), or the best installed one (`installed`). */
+export function pickRoleModels(recs: RoleRecommendation[], models: Assessment[], mode: "recommended" | "installed" = "recommended"): RolePicks {
   const out = {} as RolePicks;
-  for (const role of Object.keys(ROLE_RULES) as Role[]) {
-    const rule = ROLE_RULES[role];
-    const fits = (m: Assessment) => m.uses.some((u) => rule.uses.includes(u)) && (!rule.tools || m.tools);
-    let pool: Assessment[];
-    if (mode === "installed") pool = models.filter((m) => m.installed && m.fit !== "too_big" && fits(m));
-    else {
-      const best = new Set(recs.filter((r) => rule.uses.includes(r.use)).map((r) => r.best));
-      pool = models.filter((m) => best.has(m.name) && fits(m));
-      // The best model of a use may lack tools: fall back on any smooth model of the role.
-      if (!pool.length) pool = models.filter((m) => m.fit === "smooth" && fits(m));
-    }
-    const pick = [...pool].sort((a, b) => quality(b) - quality(a) || Number(b.installed) - Number(a.installed))[0];
-    out[role] = pick ? { role, model: pick.name, installed: pick.installed, sizeGB: pick.sizeGB, fit: pick.fit, tokensPerSec: pick.tokensPerSec } : { role, installed: false };
+  for (const r of recs) {
+    const name = mode === "installed" ? r.installed : r.best?.name;
+    const m = name ? models.find((x) => x.name === name) : undefined;
+    out[r.role] = m ? { role: r.role, model: m.name, installed: m.installed, sizeGB: m.sizeGB, fit: m.fit, tokensPerSec: m.tokensPerSec } : { role: r.role, model: name, installed: false };
   }
   return out;
 }
-
-/** Picked models that are not installed yet. */
-export const missingForRoles = (picks: RolePicks) => [...new Set(Object.values(picks).filter((p) => p.model && !p.installed).map((p) => p.model!))];
 
 // ---------------------------------------------------------------- Ollama (injectable for tests)
 
@@ -392,10 +427,11 @@ export async function planLoadTest(opts: LoadTestOptions = {}, measured: ModelMe
   const [hardware, ol] = await Promise.all([deps.hardware(), deps.ollama()]);
   const installed = ol.installed.map((m) => m.name);
   const numCtx = Number(getSettings().num_ctx) || 16384;
-  const assessed = assess(hardware, numCtx, installed);
+  const lib = roleLibrary(hardware, numCtx, installed);
+  const assessed = lib.models;
   const choice = opts.models ?? "recommended";
   const mode = typeof choice === "string" ? choice : "custom";
-  const picks = pickRoleModels(assessed, mode === "installed" ? "installed" : "recommended");
+  const picks = pickRoleModels(lib.recs, assessed, mode === "installed" ? "installed" : "recommended");
   const slug = ol.provider?.slug;
   const warnings: string[] = [];
   if (ol.error) warnings.push(`Ollama : ${ol.error}`);
@@ -418,7 +454,7 @@ export async function planLoadTest(opts: LoadTestOptions = {}, measured: ModelMe
     if (!ref || !isOllama(ref) || has(name)) continue;
     const existing = pulls.find((p) => p.model === name);
     if (existing) existing.roles.push(role);
-    else pulls.push({ model: name, sizeGB: CATALOG.find((c) => c.name === name)?.sizeGB, roles: [role], status: "pending" });
+    else pulls.push({ model: name, sizeGB: assessed.find((c) => c.name === name.replace(/:latest$/, ""))?.sizeGB, roles: [role], status: "pending" });
   }
   const pullTotalGB = round(pulls.reduce((s, p) => s + (p.sizeGB ?? 0), 0));
   if (pulls.length && hardware.diskFreeGB !== undefined && pullTotalGB > hardware.diskFreeGB - 2) warnings.push(`Espace disque insuffisant pour télécharger ${pullTotalGB} Go (${round(hardware.diskFreeGB)} Go libres).`);
@@ -442,6 +478,7 @@ export async function planLoadTest(opts: LoadTestOptions = {}, measured: ModelMe
     ollama: { available: !!ol.provider && !ol.error, error: ol.error, installed, slug },
     mode,
     picks,
+    missing: lib.missing,
     models: { lead: leadRef, builder: builderRef, leadName, builderName },
     pulls,
     pullTotalGB,
@@ -569,16 +606,16 @@ export function rowOf(s: SizeResult): ReportRow {
 /** The rule behind « taille d'équipe recommandée », shown with every report. */
 export const RECOMMENDATION_RULE = [
   "Seules les tailles terminées (statut « done ») sont prises en compte.",
-  "Éligibles : taux de vérifications cachées réussies ≥ meilleur taux − 10 points, pic mémoire ≤ 90 % de la RAM, erreurs de modèle ≤ 10 % des appels.",
+  "Éligibles : taux de vérifications cachées réussies ≥ meilleur taux − 10 points, pic de mémoire des modèles chargés (Ollama) ≤ mémoire utilisable par les modèles, erreurs de modèle ≤ 10 % des appels. (La mémoire système totale est rapportée mais pas utilisée : le système compte son cache comme mémoire occupée.)",
   "Parmi les éligibles : la plus rapide (durée planification + construction) ; une équipe plus petite dont la durée reste à 10 % près est préférée (même résultat pour moins de charge).",
   "Aucune taille éligible : pas de recommandation, la plus petite taille testée reste le choix prudent.",
 ];
 
-export function recommendTeamSize(rows: ReportRow[], ramGB: number): Recommendation {
+export function recommendTeamSize(rows: ReportRow[], modelMemoryGB: number): Recommendation {
   const done = rows.filter((r) => r.status === "done");
   if (!done.length) return { size: null, reason: "Aucune taille terminée : pas de recommandation.", rule: RECOMMENDATION_RULE };
   const best = Math.max(...done.map((r) => r.successRate));
-  const eligible = done.filter((r) => r.successRate >= best - 0.1 && r.peakMemGB <= ramGB * 0.9 && r.modelErrors <= Math.max(0, r.modelCalls * 0.1));
+  const eligible = done.filter((r) => r.successRate >= best - 0.1 && r.peakModelMemGB <= modelMemoryGB && r.modelErrors <= Math.max(0, r.modelCalls * 0.1));
   if (!eligible.length) {
     const smallest = Math.min(...done.map((r) => r.size));
     return { size: null, reason: `Aucune taille ne remplit les critères (réussite, mémoire, erreurs) ; ${smallest} agents reste le choix prudent.`, rule: RECOMMENDATION_RULE };
@@ -600,7 +637,7 @@ export type ReportInput = {
   ended_at: number;
   hardware: Hardware;
   measures: ModelMeasure[];
-  plan: Pick<LoadTestPlan, "picks" | "pulls" | "scenarios" | "rigor" | "quick" | "ollama">;
+  plan: Pick<LoadTestPlan, "picks" | "missing" | "pulls" | "scenarios" | "rigor" | "quick" | "ollama">;
   sizes: SizeResult[];
 };
 
@@ -613,13 +650,13 @@ export function buildLoadTestReport(i: ReportInput): LoadTestReport {
     created_at: i.created_at,
     ended_at: i.ended_at,
     machine: { hardware: { os: o, arch, cpu, cores, ramGB: round(ramGB), freeRamGB: round(freeRamGB), gpus, diskFreeGB: diskFreeGB === undefined ? undefined : round(diskFreeGB), acceleration, modelMemoryGB: round(modelMemoryGB) }, models: i.measures },
-    library: { picks: i.plan.picks, missing: missingForRoles(i.plan.picks), installed: i.plan.ollama.installed },
+    library: { picks: i.plan.picks, missing: i.plan.missing, installed: i.plan.ollama.installed },
     pulls: i.plan.pulls,
     scenarios: i.plan.scenarios.map((s) => s.id),
     rigor: i.plan.rigor,
     quick: i.plan.quick,
     rows,
-    recommendation: recommendTeamSize(rows, i.hardware.ramGB),
+    recommendation: recommendTeamSize(rows, i.hardware.modelMemoryGB),
   };
 }
 
@@ -646,6 +683,10 @@ export function reportMarkdown(r: LoadTestReport): string {
     "| Rôle | Modèle | Installé |",
     "|---|---|---|",
     ...Object.values(r.library.picks).map((p) => `| ${p.role} | ${p.model ?? "—"} | ${p.installed ? "oui" : "non"} |`),
+    "",
+    r.library.missing.length
+      ? `Recommandés non installés : ${r.library.missing.map((m) => `${m.name} (${m.sizeGB} Go, ${m.for.map((f) => `${f.role}/${f.pick}`).join(", ")})`).join(" ; ")}`
+      : "Tous les modèles recommandés sont installés.",
     "",
     r.pulls.length ? `Téléchargements : ${r.pulls.map((p) => `${p.model} (${v(p.sizeGB, " Go")}, ${p.status ?? "pending"})`).join(", ")}` : "Aucun téléchargement nécessaire.",
     "",
@@ -838,7 +879,7 @@ export async function startLoadTest(opts: LoadTestOptions = {}): Promise<{ id: s
 
       // b. Library check.
       if (!state.stop) {
-        const missing = missingForRoles(plan.picks);
+        const missing = plan.missing.map((m) => m.name);
         stage("library", {
           status: "done",
           progress: 1,

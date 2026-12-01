@@ -103,21 +103,34 @@ await test("cartographie machine (detectHardware réel)", async () => {
   console.log(`  ${hw.cpu}, ${hw.cores} cœurs, ${hw.ramGB.toFixed(1)} Go (${hw.freeRamGB.toFixed(1)} libres), GPU: ${hw.gpus.map((g) => g.name).join(", ") || "—"}, disque libre ${hw.diskFreeGB?.toFixed(0)} Go, ${hw.os}`);
 });
 
-await test("sélection des modèles par rôle (recommandés / installés)", () => {
-  const list36 = assess(fakeHw(36), 16384, ["qwen3:8b", "qwen2.5-coder:7b", "nomic-embed-text"]);
-  const rec = LT.pickRoleModels(list36, "recommended");
-  for (const r of ["lead", "builder", "reviewer", "embedding"]) assert.ok(rec[r].model, `rôle ${r} sans modèle`);
-  const byName = (n) => list36.find((m) => m.name === n);
+await test("sélection des modèles par rôle (recommandés / installés, formes de recommendForRoles)", () => {
+  const installed = ["qwen3:8b", "qwen2.5-coder:7b", "nomic-embed-text"];
+  const lib36 = LT.roleLibrary(fakeHw(36), 16384, installed);
+  assert.deepEqual(lib36.recs.map((r) => r.role), ["lead", "builder", "reviewer", "embedding"]);
+  for (const r of lib36.recs) assert.ok(r.best?.name && r.best.why, `rôle ${r.role} sans best`);
+  const rec = LT.pickRoleModels(lib36.recs, lib36.models, "recommended");
+  const byName = (n) => lib36.models.find((m) => m.name === n);
   assert.ok(byName(rec.lead.model).tools && byName(rec.builder.model).tools, "lead/builder avec outils");
   assert.ok(byName(rec.embedding.model).uses.includes("embedding"));
-  assert.ok(byName(rec.lead.model).fit === "smooth");
-  const inst = LT.pickRoleModels(list36, "installed");
+  assert.equal(byName(rec.lead.model).fit, "smooth");
+  const inst = LT.pickRoleModels(lib36.recs, lib36.models, "installed");
   assert.equal(inst.lead.model, "qwen3:8b");
   assert.equal(inst.builder.model, "qwen3:8b"); // general 8B + tools outranks the 7B coder on the quality score
   assert.equal(inst.embedding.model, "nomic-embed-text");
   assert.ok(Object.values(inst).every((p) => p.installed));
-  assert.deepEqual(LT.missingForRoles(inst), []);
-  assert.ok(LT.missingForRoles(rec).every((m) => !["qwen3:8b", "qwen2.5-coder:7b", "nomic-embed-text"].includes(m)));
+  // missingForRoles shape: recommended but not installed, no duplicates, with the roles and the pull command.
+  assert.ok(lib36.missing.length > 0);
+  for (const m of lib36.missing) {
+    assert.ok(!installed.includes(m.name) && m.sizeGB > 0 && m.needGB > 0 && m.for.length && m.pull === `ollama pull ${m.name}`);
+  }
+  assert.equal(new Set(lib36.missing.map((m) => m.name)).size, lib36.missing.length);
+  assert.ok(lib36.missing.some((m) => m.name === rec.lead.model && m.for.some((f) => f.role === "lead" && f.pick === "best")));
+  // Small machine with everything recommended installed: nothing missing for best.
+  const lib8 = LT.roleLibrary(fakeHw(8), 16384, []);
+  const best8 = lib8.recs.map((r) => r.best?.name).filter(Boolean);
+  const full8 = LT.roleLibrary(fakeHw(8), 16384, [...new Set(lib8.missing.map((m) => m.name))]);
+  assert.deepEqual(full8.missing, []);
+  assert.ok(best8.length >= 3);
   console.log(`  recommandés (36 Go) : ${Object.values(rec).map((p) => `${p.role}=${p.model}${p.installed ? "" : "*"}`).join(", ")}`);
 });
 
@@ -139,6 +152,7 @@ await test("dry-run série 3/5/8 : plan, compositions, durée estimée, pulls li
   const m = plan.estimate.perSize.map((x) => x.minutes);
   assert.ok(m[0] <= m[1] && m[1] <= m[2] && plan.estimate.totalMinutes >= m[0] + m[1] + m[2]);
   assert.deepEqual(plan.scenarios.map((s) => s.id), ["library"]);
+  assert.ok(plan.missing.length && plan.missing.every((m) => m.pull.startsWith("ollama pull ")));
   assert.equal(plan.rigor, "standard");
   // Recommended models on 36 GB are larger than what is installed: they are listed with their size.
   assert.ok(plan.pulls.length > 0 && plan.pulls.every((p) => p.sizeGB > 0));
@@ -221,23 +235,24 @@ await test("test complet mocké : pull confirmé, mesures, tailles 3/5, rapport 
   const md = LT.loadTestReport(id, "markdown");
   assert.match(md, /Taille d'équipe recommandée sur cette machine : 3 agents/);
   assert.match(md, /\| 5 \| qwen3:14b \/ qwen3:8b \| done \|/);
+  assert.match(md, /Recommandés non installés : /);
   await LT.deleteLoadTestReport(id);
   assert.equal(LT.loadTestReport(id), null);
 });
 
 await test("rapport sur résultats fictifs : règle de recommandation", () => {
-  const usage = (peakMemGB) => ({ samples: 3, peakMemGB, avgMemGB: peakMemGB - 1, peakModelMemGB: 6, avgCpuPct: 40, peakCpuPct: 90, peakLoad1: 6 });
-  const size = (n, o = {}, mem = 20, status = "done") => ({ size: n, batch: `b${n}`, parallel: 1, leadModel: "a", builderModel: "b", status, runs: [], totals: { ...fakeResult(), ...o }, usage: usage(mem), started_at: 0, ended_at: 0 });
+  const usage = (peakModelMemGB) => ({ samples: 3, peakMemGB: 17.9, avgMemGB: 17, peakModelMemGB, avgCpuPct: 40, peakCpuPct: 90, peakLoad1: 6 });
+  const size = (n, o = {}, mem = 6, status = "done") => ({ size: n, batch: `b${n}`, parallel: 1, leadModel: "a", builderModel: "b", status, runs: [], totals: { ...fakeResult(), ...o }, usage: usage(mem), started_at: 0, ended_at: 0 });
   const build = (sizes, ram = 36) =>
-    LT.buildLoadTestReport({ id: "x", status: "done", created_at: 0, ended_at: 1, hardware: fakeHw(ram), measures: [], plan: { picks: LT.pickRoleModels(assess(fakeHw(ram), 16384, []), "recommended"), pulls: [], scenarios: [{ id: "library", name: "" }], rigor: "standard", quick: false, ollama: { available: true, installed: [] } }, sizes });
+    LT.buildLoadTestReport({ id: "x", status: "done", created_at: 0, ended_at: 1, hardware: fakeHw(ram), measures: [], plan: { picks: LT.pickRoleModels(LT.roleLibrary(fakeHw(ram), 16384, []).recs, assess(fakeHw(ram), 16384, []), "recommended"), missing: [], pulls: [], scenarios: [{ id: "library", name: "" }], rigor: "standard", quick: false, ollama: { available: true, installed: [] } }, sizes });
   // 5 is fastest but 3 is within 10 % → 3 preferred.
   assert.equal(build([size(3, { buildMs: 250000 }), size(5, { buildMs: 230000 }), size(8, { buildMs: 400000 })]).recommendation.size, 3);
   // 5 clearly faster → 5.
   assert.equal(build([size(3, { buildMs: 500000 }), size(5, { buildMs: 200000 }), size(8, { buildMs: 210000 })]).recommendation.size, 5);
   // 8 is fastest but its success rate is 20 points lower → excluded.
   assert.equal(build([size(3, { buildMs: 500000 }), size(5, { buildMs: 400000 }), size(8, { buildMs: 100000, passed: 4 })]).recommendation.size, 5);
-  // 5 exceeds 90 % of RAM → excluded.
-  assert.equal(build([size(3, { buildMs: 500000 }), size(5, { buildMs: 100000 }, 34)]).recommendation.size, 3);
+  // 5 needs more model memory than the machine can give models (36 × 0.67 ≈ 24 GB) → excluded; total RAM use is not a criterion.
+  assert.equal(build([size(3, { buildMs: 500000 }), size(5, { buildMs: 100000 }, 26)]).recommendation.size, 3);
   // Too many model errors → excluded; nothing eligible → null.
   const none = build([size(3, { modelErrors: 20 })]);
   assert.equal(none.recommendation.size, null);

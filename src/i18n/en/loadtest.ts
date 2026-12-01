@@ -40,4 +40,5 @@ export const loadtest: Record<string, string> = {
   Exécutants: "Builders",
   Relecture: "Review",
   Embeddings: "Embeddings",
+  "Recommandés non installés (non téléchargés par le test)": "Recommended but not installed (not downloaded by the test)",
 };

@@ -248,6 +248,11 @@ export function LoadTestPanel({ meta }: { meta: Meta }) {
               .map((p) => `${t(ROLE[p.role])} : ${p.model ?? "—"}${p.model && !p.installed ? ` (${t("non installé")})` : ""}`)
               .join(" · ")}
           </div>
+          {plan.missing.length > 0 && (
+            <div className="text-fg-subtle">
+              {t("Recommandés non installés (non téléchargés par le test)")} : {plan.missing.map((m) => `${m.name} (${m.sizeGB} Go)`).join(", ")}
+            </div>
+          )}
           <ul className="space-y-0.5">
             {plan.teams.map((tm) => (
               <li key={tm.size}>
