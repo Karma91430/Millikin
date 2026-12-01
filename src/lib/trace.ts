@@ -74,7 +74,7 @@ export function applyEvent(t: Trace, ev: TraceEvent): Trace {
     case "tool_call":
       patch(ev.callId, (c) => ({
         ...c,
-        status: ev.name === "ask_agent" ? "waiting" : "tool",
+        status: ev.name === "ask_agent" || ev.name === "delegate_parallel" ? "waiting" : "tool",
         tools: [...c.tools, { id: ev.toolCallId, name: ev.name, args: ev.args, startedAt: Date.now() }],
       }));
       break;
@@ -102,3 +102,27 @@ export function applyEvent(t: Trace, ev: TraceEvent): Trace {
 
 export const rootCall = (t: Trace) => t.order.map((id) => t.calls[id]).find((c) => c && !c.parentCallId);
 export const childrenOf = (t: Trace, callId: string) => t.order.map((id) => t.calls[id]).filter((c) => c?.parentCallId === callId);
+
+/** Highest number of intervals [start, end] open at the same time (an end before a start at the same instant). */
+export function peakOverlap(intervals: [number, number][]): number {
+  const points = intervals.flatMap(([s, e]) => [[s, 1], [Math.max(s, e), -1]] as [number, number][]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let cur = 0;
+  let peak = 0;
+  for (const [, d] of points) peak = Math.max(peak, (cur += d));
+  return peak;
+}
+
+/**
+ * Parallelism of a run: agents working right now (not waiting for their delegations), the peak of agents
+ * running at the same time, and the peak of simultaneous model calls (from each call's timing).
+ */
+export function runConcurrency(t: Trace, now = Date.now()) {
+  const calls = t.order.map((id) => t.calls[id]).filter(Boolean);
+  const active = calls.filter((c) => c.status !== "done" && c.status !== "error" && c.status !== "waiting");
+  const leaves = calls.filter((c) => !calls.some((x) => x.parentCallId === c.callId));
+  return {
+    active,
+    peakAgents: peakOverlap(leaves.map((c) => [c.startedAt, c.endedAt ?? Math.max(now, c.startedAt) + 1])),
+    peakModelCalls: peakOverlap(calls.flatMap((c) => (c.llm ?? []).map((s) => [s.endedAt - s.ms, s.endedAt] as [number, number]))),
+  };
+}

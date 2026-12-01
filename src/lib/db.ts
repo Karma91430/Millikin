@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS loadtest_runs (
   id TEXT PRIMARY KEY, status TEXT DEFAULT 'running', options TEXT DEFAULT '{}', plan TEXT DEFAULT 'null', stages TEXT DEFAULT '[]',
   machine TEXT DEFAULT 'null', sizes TEXT DEFAULT '[]', report TEXT DEFAULT 'null', error TEXT DEFAULT '',
   created_at INTEGER, ended_at INTEGER);
+CREATE TABLE IF NOT EXISTS concurrency_auto (
+  provider_id TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, value INTEGER NOT NULL,
+  detail TEXT DEFAULT '', at INTEGER, PRIMARY KEY (provider_id, model, source));
+CREATE TABLE IF NOT EXISTS parallel_runs (
+  id TEXT PRIMARY KEY, status TEXT DEFAULT 'running', options TEXT DEFAULT '{}', plan TEXT DEFAULT 'null', report TEXT DEFAULT 'null',
+  error TEXT DEFAULT '', created_at INTEGER, ended_at INTEGER);
 `;
 
 // Columns added after the first release: [table, column, definition].
@@ -126,6 +132,10 @@ const COLUMNS: [string, string, string][] = [
   ["agents", "rag", "TEXT DEFAULT '{}'"],
   // Hidden test bench agent (bench teams of a chosen size); empty for the user's own agents.
   ["agents", "bench", "TEXT DEFAULT ''"],
+  // Parallel mode: simultaneous model calls allowed on this provider (0 = automatic).
+  ["providers", "max_concurrency", "INTEGER DEFAULT 0"],
+  // Parallel mode override of the project ({ mode: inherit | on | off, max_agents: auto | n }).
+  ["projects", "parallel", "TEXT DEFAULT '{}'"],
 ];
 
 const slugify = (s: string) =>
@@ -233,6 +243,10 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   credit_weights: JSON.stringify({ ollama: 0.1, openai: 1, anthropic: 1, "claude-code": 1, codex: 1 }),
   /** Automatic relaunches of a rejected or failed task before asking a person (0 = off). */
   task_auto_retries: "5",
+  /** Parallel mode: several agents of a project work at the same time (fan-out delegation, simultaneous tickets). */
+  parallel_mode: "off",
+  /** Agents active at the same time in a project when the parallel mode is on ("auto" = from the provider's limit). */
+  max_concurrent_agents: "auto",
 };
 
 export function getSettings(): Record<string, string> {
@@ -266,7 +280,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     cols: ["name", "description", "lead_id", "member_ids", "workspace", "links", "entry_ids", "layout", "clarify", "concert"],
     order: "created_at",
   },
-  projects: { table: "projects", json: ["team", "resources", "modules"], bool: [], cols: ["name", "description", "path", "template_id", "team", "resources", "modules", "owner_id", "rigor", "bench"], order: "updated_at DESC" },
+  projects: { table: "projects", json: ["team", "resources", "modules", "parallel"], bool: [], cols: ["name", "description", "path", "template_id", "team", "resources", "modules", "owner_id", "rigor", "bench", "parallel"], order: "updated_at DESC" },
   tasks: {
     table: "tasks",
     json: ["notes", "evaluation", "trace", "depends_on"],
@@ -291,7 +305,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     order: "created_at",
   },
   kbs: { table: "kbs", json: [], bool: [], cols: ["name", "description"], order: "created_at" },
-  providers: { table: "providers", json: [], bool: ["enabled"], cols: ["slug", "name", "type", "base_url", "api_key", "enabled"], order: "created_at" },
+  providers: { table: "providers", json: [], bool: ["enabled"], cols: ["slug", "name", "type", "base_url", "api_key", "enabled", "max_concurrency"], order: "created_at" },
   models: { table: "models", json: [], bool: ["supports_tools", "enabled"], cols: ["provider_id", "model", "label", "kind", "supports_tools", "enabled"], order: "model" },
 };
 
@@ -399,7 +413,9 @@ export type Team = {
   clarify: boolean;
   concert: boolean;
 };
-export type Project = { id: string; name: string; description: string; path: string; template_id: string; team: TeamSpec; resources: ProjectResources; modules: string[]; rigor?: string; bench?: string };
+export type Project = { id: string; name: string; description: string; path: string; template_id: string; team: TeamSpec; resources: ProjectResources; modules: string[]; rigor?: string; bench?: string; parallel?: ProjectParallel };
+/** Parallel mode of a project: inherit the global setting or force it; max agents "auto", "" (inherit) or a number. */
+export type ProjectParallel = { mode?: "inherit" | "on" | "off"; max_agents?: "" | "auto" | number };
 export type Evaluation = { verdict: "valide" | "a_corriger"; score: number; comment: string; by: string; at: number };
 export type Task = {
   id: string;
@@ -480,7 +496,7 @@ export type McpServer = {
   headers: Record<string, string>;
   enabled: boolean;
 };
-export type Provider = { id: string; slug: string; name: string; type: string; base_url: string; api_key: string; enabled: boolean };
+export type Provider = { id: string; slug: string; name: string; type: string; base_url: string; api_key: string; enabled: boolean; /** 0 or absent = automatic */ max_concurrency?: number };
 export type ModelRow = { id: string; provider_id: string; model: string; label: string; kind: string; supports_tools: boolean; enabled: boolean };
 
 // The user a model call is made for (set per request / run by access.ts), read when logging usage.
