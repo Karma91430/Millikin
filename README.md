@@ -49,7 +49,7 @@ Think of it as **LiteLLM and an agent workspace fused together**, with a Kanban 
 | 📚 **RAG, skills, MCP** | Local embeddings over your docs (txt, md, pdf, code), reusable Markdown skills, and any **MCP** server (stdio or HTTP). |
 | 🏷️ **Knowledge graph** | Documents tagged by the **local model** (one theme + specific tags), shown as constellations; an animated search lab shows hybrid search and reranking step by step. |
 | 🧩 **Skill library** | 22 built-in skills (code review, debugging, user stories, ML evaluation, executive summary…), filterable by category and assignable to agents in one click. |
-| 🖥️ **Machine advisor** | Detects your hardware (RAM, Apple Silicon / NVIDIA GPU, disk), tells which Ollama models fit smoothly for each use, installs them and measures their real speed. |
+| 🖥️ **Machine advisor** | Detects your hardware (RAM, Apple Silicon / NVIDIA GPU, disk), tells which Ollama models fit smoothly for each use, installs them and measures their real speed. A **model library** ranks them by profile, quality and size, and suggests one for each Millikin role (first contact, builder, reviewer, embeddings). |
 | 🌍 **French / English** | One switch for the whole interface; agents then answer in the chosen language. |
 | 🛠️ **Agent tools** | Web search (self-hosted SearXNG), page reading, sandboxed file read/write per project, optional shell commands, board management. |
 | ⏳ **Background runs** | Local answers take minutes: runs keep going when you switch screens or reload, with an “answer ready” notification. |
@@ -125,6 +125,7 @@ name. An optional key can be set in **Réglages**. Every call is logged under **
 | `src/lib/orchestrator.ts` | Agent loop and tools, team-graph delegation, consultation of first contacts, scoping/execution phases. |
 | `src/lib/runs.ts` | Server-side run registry: runs survive page changes; clients re-attach with a snapshot. |
 | `src/lib/taskrun.ts`, `planner.ts` | Board task runs with review, dependency chains, project planning into sprints. |
+| `src/lib/machine.ts`, `modelLibrary.ts` | Hardware detection; model library (profiles, quality tier, memory and speed per machine, picks per role). `node scripts/test-library.mjs` checks it. |
 | `src/lib/tools.ts`, `mcp.ts`, `rag.ts` | Built-in tools, MCP client, chunking + embeddings + cosine search. |
 | `src/lib/team.ts`, `trace.ts` | Team graph model; shared run-trace format (one node per agent call). |
 | `src/components/` | React UI; the live graph and the team builder use React Flow. |
