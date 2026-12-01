@@ -7,7 +7,7 @@ import { appendDecision } from "./decisions";
 import { get, getSettings, list, newId, now, taskContext, upsert, type Agent, type Evaluation, type Project, type Task } from "./db";
 import { effectiveModel, isQuotaError, withModelOverride } from "./gateway";
 import { runAgent, teamRuntime } from "./orchestrator";
-import { activeRunFor, getRun, startRun, stopRun, type Run } from "./runs";
+import { activeRunFor, assertRunFree, getRun, startRun, stopRun, type Run } from "./runs";
 import type { TraceEvent } from "./trace";
 import { isIgnoredEntry, projectMap } from "./projectmap";
 import { reviewMode, rigorOf } from "./rigor";
@@ -215,7 +215,7 @@ function prepare(taskId: string, opts: { ignoreBlockers?: boolean } = {}) {
   if (!task) throw new Error("Tâche introuvable");
   const project = get<Project>("projects", task.project_id);
   if (!project) throw new Error("Cette tâche n'est rattachée à aucun projet");
-  if (activeRunFor(`task:${task.id}`)) throw new Error("Cette tâche est déjà en cours");
+  assertRunFree(`task:${task.id}`, "Cette tâche est déjà en cours");
   const team = teamRuntime(project.team);
   const assignee = team.agents.get(task.assignee_id);
   if (!assignee) throw new Error(`Assigne d'abord « ${task.title} » à un agent`);
@@ -463,7 +463,7 @@ export const chainKey = (projectId: string) => `chain:${projectId}`;
 export function startChainRun(projectId: string, opts: { parallel?: number; sprintId?: string } = {}): Run {
   const project = get<Project>("projects", projectId);
   if (!project) throw new Error("Projet introuvable");
-  if (activeRunFor(chainKey(projectId))) throw new Error("Une chaîne est déjà en cours sur ce projet");
+  assertRunFree(chainKey(projectId), "Une chaîne est déjà en cours sur ce projet");
   const scope = projectTasks(projectId).filter((t) => !opts.sprintId || t.sprint_id === opts.sprintId);
   const order = chainOrder(scope);
   if (!order.length) throw new Error("Aucune tâche à lancer : tout est terminé");

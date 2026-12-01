@@ -3,7 +3,7 @@
 // through the adapters in providers.ts with the same contract: streamed text, tool calls, usage.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { db, getSettings, list, logUsage, newId, type ModelRow, type Provider } from "./db";
-import { anthropicChat, cliChat, listProviderModels, openaiChat, openaiEmbed, PROVIDER_PRESETS } from "./providers";
+import { anthropicChat, cliAvailable, cliChat, listProviderModels, openaiChat, openaiEmbed, PROVIDER_PRESETS } from "./providers";
 import { CALL_OPEN, extractTextToolCalls } from "./toolcalls";
 
 export { PROVIDER_PRESETS };
@@ -390,4 +390,54 @@ export async function discoverModels(p: Provider): Promise<{ added: number; tota
   const rows = db().prepare("SELECT id, model FROM models WHERE provider_id = ?").all(p.id) as { id: string; model: string }[];
   for (const row of rows) if (!ids.includes(row.model)) db().prepare("DELETE FROM models WHERE id = ?").run(row.id);
   return { added, total: ids.length };
+}
+
+/** Check a provider: the CLI is installed, or the API answers (and sync its model list). */
+export async function testProvider(p: Provider): Promise<{ ok: true; detail: string } | { ok: false; error: string }> {
+  try {
+    if (p.type === "claude-code" || p.type === "codex") {
+      const version = await cliAvailable(p.base_url || (p.type === "codex" ? "codex" : "claude"));
+      if (!version) throw new Error(`La commande « ${p.base_url} » est introuvable : installe la CLI ${p.name} puis connecte-toi.`);
+      const r = await discoverModels(p);
+      return { ok: true, detail: `${version} · ${r.total} modèles` };
+    }
+    const r = await discoverModels(p);
+    return { ok: true, detail: `${r.total} modèles disponibles` };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Send a one-word prompt to a model ("slug/model") and time the answer. */
+export async function testModel(model: string) {
+  const t = Date.now();
+  try {
+    const r = await chatStream({ ref: model, source: "test", messages: [{ role: "user", content: "Réponds seulement : OK" }] });
+    return { ok: true as const, reply: r.content.trim().slice(0, 200), latency_ms: Date.now() - t, usage: r.usage };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof Error ? e.message : String(e), latency_ms: Date.now() - t };
+  }
+}
+
+export type ModelRef = { ref: string; label: string; provider: string; kind: string; supports_tools: boolean };
+
+/** Enabled models as "slug/model" refs, after syncing the catalog with Ollama (models pulled or removed from its CLI, first launch…). */
+export async function modelRefs(): Promise<ModelRef[]> {
+  const providers = list<Provider>("providers");
+  const catalog = list<ModelRow>("models");
+  for (const p of providers.filter((x) => x.enabled && x.type === "ollama")) {
+    const installed = await fetch(`${ollamaBase(p)}/api/tags`, { headers: ollamaHeaders(p), signal: AbortSignal.timeout(2000) })
+      .then((r) => r.json() as Promise<{ models?: { name: string }[] }>)
+      .then((j) => (j.models ?? []).map((m) => m.name).sort())
+      .catch(() => null);
+    if (!installed) continue;
+    const known = catalog.filter((m) => m.provider_id === p.id).map((m) => m.model).sort();
+    if (installed.join("|") !== known.join("|")) await discoverModels(p).catch(() => {});
+  }
+  return list<ModelRow>("models")
+    .filter((m) => m.enabled)
+    .flatMap((m) => {
+      const p = providers.find((x) => x.id === m.provider_id);
+      return p ? [{ ref: `${p.slug}/${m.model}`, label: m.label || m.model, provider: p.name, kind: m.kind, supports_tools: m.supports_tools }] : [];
+    });
 }

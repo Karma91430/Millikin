@@ -1,6 +1,7 @@
 // Server-side run registry: a chat turn keeps running when the browser leaves the page.
 // Clients (re)attach with a snapshot of the trace, then receive live events.
 import { currentUserId } from "./db";
+import { acquireLock, describeLock, getLock, heartbeat, HEARTBEAT_MS, lockIsLive, releaseLock, releaseOwnLocks, requestStop, RunLockedError } from "./locks";
 import { applyEvent, emptyTrace, type Trace, type TraceEvent } from "./trace";
 
 export type RunStatus = "running" | "done" | "error" | "stopped";
@@ -27,8 +28,51 @@ export type Run = {
 export type RunInfo = Omit<Run, "trace" | "controller" | "listeners" | "finished"> & { error?: string };
 
 const KEEP_FINISHED_MS = 10 * 60_000;
-const g = globalThis as unknown as { __millikinRuns?: Map<string, Run> };
+const g = globalThis as unknown as { __millikinRuns?: Map<string, Run>; __millikinRunWatchers?: Set<(run: Run) => void>; __millikinHeartbeat?: NodeJS.Timeout; __millikinExitHook?: boolean };
 const runs = (g.__millikinRuns ??= new Map());
+const watchers = (g.__millikinRunWatchers ??= new Set());
+
+/** Be told of every run started in this process (the CLI follows the task runs of a chain this way). */
+export function watchRuns(fn: (run: Run) => void) {
+  watchers.add(fn);
+  return () => void watchers.delete(fn);
+}
+
+const ownRunning = (runId: string) => runs.get(runId)?.status === "running";
+
+/** Throw if `key` is running here or in another process sharing the database (web server, CLI). */
+export function assertRunFree(key: string, message = "Déjà en cours") {
+  if (activeRunFor(key)) throw new Error(message);
+  const l = getLock(key);
+  if (l && lockIsLive(l, ownRunning)) throw new RunLockedError(`${message} ${describeLock(l)}`, l);
+}
+
+// One timer per process refreshes the locks of its running runs and picks up stop requests from other processes.
+function ensureHeartbeat() {
+  if (g.__millikinHeartbeat) return;
+  g.__millikinHeartbeat = setInterval(() => {
+    const active = [...runs.values()].filter((r) => r.status === "running");
+    if (!active.length) {
+      clearInterval(g.__millikinHeartbeat);
+      g.__millikinHeartbeat = undefined;
+      return;
+    }
+    for (const r of active) {
+      try {
+        if (heartbeat(r.conversationId, r.id)) stopRun(r.id);
+      } catch {}
+    }
+  }, HEARTBEAT_MS);
+  g.__millikinHeartbeat.unref?.();
+  if (!g.__millikinExitHook) {
+    g.__millikinExitHook = true;
+    process.once("exit", () => {
+      try {
+        releaseOwnLocks();
+      } catch {}
+    });
+  }
+}
 
 export const info = ({ trace, controller: _c, listeners: _l, finished: _f, ...rest }: Run): RunInfo => (void _c, void _l, void _f, { ...rest, ...(trace.error ? { error: trace.error } : {}) });
 
@@ -48,17 +92,24 @@ export function startRun(
 ): Run {
   let resolveFinished!: () => void;
   const finished = new Promise<void>((r) => (resolveFinished = r));
+  // Shared with the other processes on this database: throws RunLockedError if one of them runs this key.
+  acquireLock({ key: meta.conversationId, runId: meta.id, title: meta.title, targetType: meta.targetType, targetId: meta.targetId }, ownRunning);
   const run: Run = { ...meta, userId: meta.userId ?? currentUserId(), startedAt: Date.now(), status: "running", trace: emptyTrace(), controller: new AbortController(), listeners: new Set(), finished };
   runs.set(run.id, run);
+  ensureHeartbeat();
   const emit = (ev: TraceEvent) => {
     if (ev.type !== "conversation" && ev.type !== "done" && ev.type !== "snapshot") run.trace = applyEvent(run.trace, ev);
     if (ev.type === "done") {
       run.endedAt = Date.now();
       if (run.status === "running") run.status = run.trace.error ? "error" : "done";
+      try {
+        releaseLock(run.conversationId, run.id);
+      } catch {}
     }
     for (const l of run.listeners) l(ev);
     if (ev.type === "done") resolveFinished();
   };
+  for (const w of watchers) w(run);
   exec(emit, run.controller.signal, run).catch((e) => {
     run.status = "error";
     emit({ type: "error", message: e instanceof Error ? e.message : String(e) });
@@ -67,13 +118,19 @@ export function startRun(
   return run;
 }
 
+/** Stop a run of this process, or ask the process that runs it (web server, CLI) to stop it. */
 export function stopRun(id: string) {
   const r = runs.get(id);
   if (r?.status === "running") {
     r.status = "stopped";
     r.controller.abort();
   }
-  return !!r;
+  if (r) return true;
+  try {
+    return requestStop(id);
+  } catch {
+    return false;
+  }
 }
 
 /** SSE stream for a run: conversation info + snapshot first, then live events until the run ends. */

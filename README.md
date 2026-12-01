@@ -14,7 +14,7 @@ or on the engine of your choice: your Claude Code or Codex subscription, Anthrop
 ![MCP](https://img.shields.io/badge/tools-MCP-ec4899?style=flat-square)
 ![License: MIT](https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square)
 
-[**Website**](https://karma91430.github.io/Millikin/) · [Features](#features) · [Get started](#get-started) · [How it works](#how-a-project-runs) · [Architecture](#architecture)
+[**Website**](https://karma91430.github.io/Millikin/) · [Features](#features) · [Get started](#get-started) · [Command line](#command-line) · [How it works](#how-a-project-runs) · [Architecture](#architecture)
 
 <img src="docs/assets/hero.svg" alt="Millikin: a user talks to a project lead and a tech lead, who delegate to a developer and a tester" width="100%">
 
@@ -96,6 +96,41 @@ Then: **Projets → Nouveau projet** from a team template, and start talking to 
 - Turn **thinking** on for leads (better orchestration) and off for specialists (faster). Runaway reasoning is capped automatically.
 - For better reviews, give first contacts a larger model — on this machine or another Ollama host on your network.
 
+## Command line
+
+The `millikin` command drives the same projects as the web app, from a terminal or a script.
+
+```bash
+npm run build:cli && npm link      # or, without linking: node bin/millikin.mjs …
+millikin help                      # every command by group; millikin /help unrolls everything
+millikin doctor                    # Node, database, providers, models, Ollama, SearXNG
+```
+
+```bash
+millikin project create "Converter" --team "Dev team"
+millikin chat Converter "A CLI that converts CSV to JSON"   # the first contact scopes and asks
+millikin project approve Converter "OK, go"                 # validate the scoping, run it
+millikin project plan Converter --brief "…"                 # or break it into tasks and sprints
+millikin tasks Converter --status todo,retry
+millikin task run <task-id>                                 # assignee works, then review
+millikin chain Converter --sprint "Sprint 1"                # open tasks in dependency order
+millikin runs                                               # what is running, here or elsewhere
+millikin models speed ollama/qwen3:8b                       # tokens/s, time to first token
+```
+
+- **Standalone** (default): the CLI loads the engine and opens the same SQLite database (`data/` of the repository,
+  `MILLIKIN_DATA_DIR` or `--data-dir`). Agents run in the CLI process and their output streams in the terminal;
+  `--json` prints NDJSON events, `--quiet` only the final answer.
+- **Client**: `--server http://127.0.0.1:3210` (or `MILLIKIN_SERVER`) sends the same commands to a running server
+  through its HTTP API, so runs show up live in the web app. With accounts enabled, `millikin login --server …` opens a
+  session with the web login (or set `MILLIKIN_TOKEN`).
+- **One run at a time**: a lock in the database (owner, pid, heartbeat) stops the same task, chain or conversation from
+  running twice, whether it is started from the web app, the CLI or both; locks of a dead process are taken over.
+- **GPU machine with vLLM**: `millikin setup vllm --url http://127.0.0.1:8000/v1` registers the server, picks the chat
+  and embedding models and checks them (`millikin help vllm`).
+- `millikin serve` starts the web app (`--prod`, `--lan`, `--port`). Exit codes, environment variables and concepts:
+  `millikin help codes`, `help env`, `help concepts`. Tests: `npm run test:cli` (on a throw-away data folder).
+
 ## Agent tools
 
 | Tool | Notes |
@@ -127,6 +162,8 @@ name. An optional key can be set in **Réglages**. Every call is logged under **
 | `src/lib/taskrun.ts`, `planner.ts` | Board task runs with review, dependency chains, project planning into sprints. |
 | `src/lib/tools.ts`, `mcp.ts`, `rag.ts` | Built-in tools, MCP client, chunking + embeddings + cosine search. |
 | `src/lib/team.ts`, `trace.ts` | Team graph model; shared run-trace format (one node per agent call). |
+| `src/lib/locks.ts` | Run locks shared by every process on the database (web server, CLI). |
+| `src/cli/` | The `millikin` command: one file per command group in `commands/`, standalone and HTTP backends in `core/`. |
 | `src/components/` | React UI; the live graph and the team builder use React Flow. |
 | `docs/` | This project’s website (GitHub Pages). |
 
@@ -140,6 +177,7 @@ Both are git-ignored.
 - **Local network**: enable it in Administration → Access and credits, then start with `npm run dev:lan` (or `start:lan`). The script refuses to bind to `0.0.0.0` until an admin account exists, so every network request needs a session. The OpenAI-compatible proxy accepts network calls only when a proxy key is set.
 - Provider keys and MCP headers are stored in plain text in the local SQLite database.
 - File tools cannot leave the project folder; `run_command` is opt-in per agent.
+- The CLI in standalone mode opens the database directly and acts without an account, like single-user mode (whoever can run it can read the database files anyway); with `--server` it goes through the accounts and permissions. Its session token is stored in `~/.config/millikin/credentials.json` (mode 600), and `setup vllm` only reads an API key from an environment variable or a masked prompt.
 
 ## Contributing
 

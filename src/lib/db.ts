@@ -7,7 +7,9 @@ import { seed } from "./seed";
 import type { AgentRag, ProjectResources } from "./resources";
 import { specFromTeam, type TeamSpec } from "./team";
 
-const DATA_DIR = process.env.MILLIKIN_DATA_DIR || path.join(process.cwd(), "data");
+// Millikin's own folder: the working directory of the web server; the CLI sets MILLIKIN_ROOT to the repository.
+const ROOT = process.env.MILLIKIN_ROOT || process.cwd();
+const DATA_DIR = process.env.MILLIKIN_DATA_DIR || path.join(ROOT, "data");
 /** Folder of the database and of Millikin's own files (bench folders, backups). */
 export const dataDir = () => DATA_DIR;
 
@@ -80,6 +82,10 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS bench_runs (
   id TEXT PRIMARY KEY, batch TEXT NOT NULL, scenario TEXT NOT NULL, config TEXT DEFAULT '{}', status TEXT DEFAULT 'queued',
   phase TEXT DEFAULT '', started_at INTEGER, ended_at INTEGER, result TEXT, error TEXT DEFAULT '', project_id TEXT DEFAULT '', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS run_locks (
+  key TEXT PRIMARY KEY, run_id TEXT NOT NULL, title TEXT DEFAULT '', target_type TEXT DEFAULT '', target_id TEXT DEFAULT '',
+  owner TEXT NOT NULL, label TEXT DEFAULT '', pid INTEGER, host TEXT DEFAULT '', started_at INTEGER, heartbeat_at INTEGER,
+  expires_at INTEGER, stop_requested INTEGER DEFAULT 0);
 `;
 
 // Columns added after the first release: [table, column, definition].
@@ -134,7 +140,7 @@ const slugify = (s: string) =>
 function migrateTeamsToProjects(d: DatabaseSync) {
   type T = { id: string; name: string; description: string; lead_id: string; member_ids: string; workspace: string; links: string; entry_ids: string; layout: string; clarify: number; concert: number };
   const teams = d.prepare("SELECT * FROM teams").all() as T[];
-  const wsDir = (d.prepare("SELECT value FROM settings WHERE key = 'workspace_dir'").get() as { value: string } | undefined)?.value || path.join(process.cwd(), "workspace");
+  const wsDir = (d.prepare("SELECT value FROM settings WHERE key = 'workspace_dir'").get() as { value: string } | undefined)?.value || path.join(ROOT, "workspace");
   for (const t of teams) {
     const used =
       d.prepare("SELECT 1 FROM conversations WHERE target_type = 'team' AND target_id = ? LIMIT 1").get(t.id) ||
@@ -211,7 +217,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   num_ctx: "16384",
   think: "off",
   keep_alive: "10m",
-  workspace_dir: path.join(process.cwd(), "workspace"),
+  workspace_dir: path.join(ROOT, "workspace"),
   command_timeout: "60",
   max_reasoning: "12000",
   /** Thinking budget of one Claude Code call (tokens); long thinking can stall a call for minutes. */
@@ -227,6 +233,8 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   credit_weights: JSON.stringify({ ollama: 0.1, openai: 1, anthropic: 1, "claude-code": 1, codex: 1 }),
   /** Automatic relaunches of a rejected or failed task before asking a person (0 = off). */
   task_auto_retries: "5",
+  /** Measured generation speed per model name, in tokens/s (JSON, written by millikin models speed). */
+  model_speeds: "{}",
 };
 
 export function getSettings(): Record<string, string> {
@@ -234,6 +242,16 @@ export function getSettings(): Record<string, string> {
   const out = { ...DEFAULT_SETTINGS };
   for (const r of rows) out[r.key] = r.value;
   return out;
+}
+
+/** Generation speeds measured on this machine: model name → tokens/s. */
+export function measuredSpeeds(): Record<string, number> {
+  try {
+    const v = JSON.parse(getSettings().model_speeds || "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number"));
+  } catch {
+    return {};
+  }
 }
 
 export function setSettings(values: Record<string, string>) {

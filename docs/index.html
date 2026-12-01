@@ -207,6 +207,7 @@
       <a class="opt" href="#tickets">How it works</a>
       <a class="opt" href="#engines">Engines</a>
       <a class="opt" href="#numbers">Numbers</a>
+      <a class="opt" href="#cli">Command line</a>
       <a href="https://github.com/Karma91430/Millikin">GitHub</a>
     </nav>
   </div>
@@ -364,6 +365,27 @@
       </table>
     </div>
     <p class="small">Claude Sonnet on both sides, Prototype mode, October 2026. You can run the same comparison from Settings, Test bench.</p>
+  </div>
+</section>
+
+<section id="cli">
+  <div class="wrap two">
+    <div>
+      <h2>From the terminal</h2>
+      <p class="lead">The <code>millikin</code> command drives the same projects as the web app: chat with an agent or a project, run tickets and chains, plan sprints, follow runs, pick models and measure their speed.</p>
+      <p class="lead">It works on its own, on the same database, or through a running server with <code>--server</code> so that runs show up live in the interface. A lock in the database keeps one run per ticket or conversation, whichever side starts it.</p>
+      <div class="also"><span>Live agent output</span><span>JSON for scripts</span><span>Interactive chat</span><span>Scoping and approval</span><span>vLLM setup</span><span>Full help: millikin /help</span></div>
+    </div>
+    <div class="term">
+<pre>npm run build:cli &amp;&amp; npm link
+
+millikin project create "Converter" --team "Dev team"
+millikin chat Converter "Add a CSV export"
+millikin project approve Converter
+millikin tasks Converter --status todo
+millikin chain Converter --server http://127.0.0.1:3210
+millikin models speed ollama/qwen3:8b</pre>
+    </div>
   </div>
 </section>
 

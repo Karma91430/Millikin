@@ -44,3 +44,6 @@ next-env.d.ts
 # local database
 /data
 /workspace
+
+# CLI bundle (npm run build:cli)
+/dist
