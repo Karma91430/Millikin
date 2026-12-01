@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { getSettings, list, newId, now, upsert, type Agent, type Task } from "./db";
 import { effectiveModel, resolveModel, type ToolDef } from "./gateway";
+import { agentProcessEnv } from "./localOnly";
 import { isIgnoredEntry } from "./projectmap";
 import { fetchUrl, httpRequest, webSearch } from "./webtools";
 
@@ -95,7 +96,7 @@ async function tree(root: string, dir: string, depth: number, out: string[], lim
 function runCommand(cmd: string, cwd: string): Promise<string> {
   const timeout = (Number(getSettings().command_timeout) || 60) * 1000;
   return new Promise((resolve) => {
-    execFile("/bin/zsh", ["-lc", cmd], { cwd, timeout, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, CI: "1" } }, (err, stdout, stderr) => {
+    execFile("/bin/zsh", ["-lc", cmd], { cwd, timeout, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, CI: "1", ...agentProcessEnv() } }, (err, stdout, stderr) => {
       const code = err ? ((err as NodeJS.ErrnoException & { code?: number }).code ?? 1) : 0;
       const killed = err && (err as { killed?: boolean }).killed ? " (délai dépassé, processus arrêté)" : "";
       const tail = (s: string) => (s.length > 5000 ? "…\n" + s.slice(-5000) : s);
