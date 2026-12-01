@@ -1,5 +1,5 @@
-// Hardware detection and Ollama model recommendations. Estimates are deliberately simple: a model
-// needs its weights plus a KV cache that grows with the context; generation speed is bounded by
+// Hardware detection; the model library (modelLibrary.ts) judges Ollama models against it.
+// Estimates are deliberately simple: a model needs its weights plus a KV cache that grows with the context; generation speed is bounded by
 // memory bandwidth divided by the size of the weights read for each token.
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
@@ -108,83 +108,5 @@ export async function detectHardware(): Promise<Hardware> {
   };
 }
 
-// ---------------------------------------------------------------- catalogue
-
-export type Use = "general" | "code" | "reasoning" | "vision" | "light" | "embedding";
-export type CatalogModel = {
-  name: string;
-  family: string;
-  params: number; // billions of parameters (active ones for mixture-of-experts)
-  totalParams?: number; // MoE: all parameters, which must fit in memory
-  sizeGB: number; // download size at the default quantisation (≈ weights in memory)
-  uses: Use[];
-  tools?: boolean;
-  thinking?: boolean;
-  vision?: boolean;
-  note: string;
-};
-
-/** Popular Ollama models, default (≈ Q4) quantisation. Sizes are approximate. */
-export const CATALOG: CatalogModel[] = [
-  { name: "qwen3:1.7b", family: "Qwen3", params: 1.7, sizeGB: 1.4, uses: ["light"], tools: true, thinking: true, note: "Très rapide, pour les tâches simples et le tri" },
-  { name: "qwen3:4b", family: "Qwen3", params: 4, sizeGB: 2.6, uses: ["light", "general"], tools: true, thinking: true, note: "Bon compromis pour les petites machines" },
-  { name: "qwen3:8b", family: "Qwen3", params: 8, sizeGB: 5.2, uses: ["general", "reasoning"], tools: true, thinking: true, note: "Polyvalent, outils et raisonnement : la référence sur 16 Go" },
-  { name: "qwen3:14b", family: "Qwen3", params: 14, sizeGB: 9.3, uses: ["general", "reasoning", "code"], tools: true, thinking: true, note: "Nettement meilleur en planification, demande 24 Go+" },
-  { name: "qwen3:30b", family: "Qwen3 MoE", params: 3, totalParams: 30, sizeGB: 19, uses: ["general", "reasoning"], tools: true, thinking: true, note: "MoE : qualité d'un gros modèle, vitesse d'un 3B" },
-  { name: "qwen3:32b", family: "Qwen3", params: 32, sizeGB: 20, uses: ["general", "reasoning", "code"], tools: true, thinking: true, note: "Haut de gamme dense, pour 48 Go+" },
-  { name: "llama3.2:3b", family: "Llama 3.2", params: 3, sizeGB: 2.0, uses: ["light"], tools: true, note: "Léger et rapide, bon en anglais" },
-  { name: "llama3.1:8b", family: "Llama 3.1", params: 8, sizeGB: 4.9, uses: ["general"], tools: true, note: "Généraliste solide, appels d'outils fiables" },
-  { name: "gemma3:4b", family: "Gemma 3", params: 4, sizeGB: 3.3, uses: ["light", "vision"], vision: true, note: "Petit modèle qui comprend les images" },
-  { name: "gemma3:12b", family: "Gemma 3", params: 12, sizeGB: 8.1, uses: ["general", "vision"], vision: true, note: "Rédaction de qualité et vision, sans outils" },
-  { name: "gemma3:27b", family: "Gemma 3", params: 27, sizeGB: 17, uses: ["general", "vision"], vision: true, note: "Très bon rédacteur multilingue, pour 32 Go+" },
-  { name: "mistral-small3.2:24b", family: "Mistral Small", params: 24, sizeGB: 15, uses: ["general", "vision"], tools: true, vision: true, note: "Excellent en français, outils et vision" },
-  { name: "gpt-oss:20b", family: "gpt-oss", params: 3.6, totalParams: 21, sizeGB: 14, uses: ["general", "reasoning"], tools: true, thinking: true, note: "MoE d'OpenAI, raisonnement et outils" },
-  { name: "phi4-mini:3.8b", family: "Phi-4", params: 3.8, sizeGB: 2.5, uses: ["light"], tools: true, note: "Compact, bon en raisonnement simple" },
-  { name: "phi4:14b", family: "Phi-4", params: 14, sizeGB: 9.1, uses: ["reasoning"], note: "Raisonnement et maths, sans outils" },
-  { name: "deepseek-r1:8b", family: "DeepSeek-R1", params: 8, sizeGB: 5.2, uses: ["reasoning"], thinking: true, note: "Raisonnement pas à pas, sans outils" },
-  { name: "deepseek-r1:14b", family: "DeepSeek-R1", params: 14, sizeGB: 9.0, uses: ["reasoning"], thinking: true, note: "Raisonnement plus poussé, sans outils" },
-  { name: "qwen2.5-coder:7b", family: "Qwen2.5-Coder", params: 7, sizeGB: 4.7, uses: ["code"], tools: true, note: "Spécialiste du code, rapide" },
-  { name: "qwen2.5-coder:14b", family: "Qwen2.5-Coder", params: 14, sizeGB: 9.0, uses: ["code"], tools: true, note: "Code de meilleure qualité, 24 Go+" },
-  { name: "qwen2.5-coder:32b", family: "Qwen2.5-Coder", params: 32, sizeGB: 20, uses: ["code"], tools: true, note: "Le meilleur codeur local, 48 Go+" },
-  { name: "qwen2.5vl:7b", family: "Qwen2.5-VL", params: 7, sizeGB: 6.0, uses: ["vision"], vision: true, note: "Lecture de documents et d'images" },
-  { name: "qwen3-embedding:0.6b", family: "Qwen3 Embedding", params: 0.6, sizeGB: 0.64, uses: ["embedding"], note: "Embeddings multilingues légers" },
-  { name: "qwen3-embedding:4b", family: "Qwen3 Embedding", params: 4, sizeGB: 2.5, uses: ["embedding"], note: "Embeddings multilingues de haute qualité" },
-  { name: "bge-m3", family: "BGE-M3", params: 0.57, sizeGB: 1.2, uses: ["embedding"], note: "Embeddings multilingues, longs documents" },
-  { name: "nomic-embed-text", family: "Nomic", params: 0.14, sizeGB: 0.27, uses: ["embedding"], note: "Très léger, surtout anglais" },
-];
-
-export type Fit = "smooth" | "tight" | "too_big";
-export type Assessment = CatalogModel & { needGB: number; fit: Fit; tokensPerSec?: number; installed: boolean };
-
-/** Memory needed at runtime: weights + runtime overhead + KV cache for the context. */
-export function memoryNeeded(m: CatalogModel, numCtx: number) {
-  if (m.uses.includes("embedding")) return m.sizeGB * 1.2 + 0.2;
-  const kvAt16k = 0.5 + 0.15 * (m.totalParams ? Math.min(m.totalParams, 32) * 0.5 : m.params);
-  return m.sizeGB * 1.1 + 0.4 + kvAt16k * (numCtx / 16384);
-}
-
-export function assess(hw: Hardware, numCtx: number, installed: string[]): Assessment[] {
-  const have = new Set(installed.map((n) => n.replace(/:latest$/, "")));
-  return CATALOG.map((m) => {
-    const needGB = memoryNeeded(m, numCtx);
-    const fit: Fit = needGB <= hw.modelMemoryGB * 0.85 ? "smooth" : needGB <= hw.modelMemoryGB ? "tight" : "too_big";
-    // Each generated token reads the active weights once: speed ≈ bandwidth / active size (×0.6 for real-world efficiency).
-    const activeGB = m.totalParams ? m.sizeGB * (m.params / m.totalParams) : m.sizeGB;
-    const tokensPerSec = m.uses.includes("embedding") ? undefined : Math.round((hw.bandwidthGBs / Math.max(0.3, activeGB)) * 0.6);
-    return { ...m, needGB: Math.round(needGB * 10) / 10, fit, tokensPerSec, installed: have.has(m.name.replace(/:latest$/, "")) };
-  });
-}
-
-/** For each use: the best model that runs smoothly (largest, tools preferred for agents), a lighter one and a more ambitious one. */
-export function recommend(list: Assessment[]) {
-  const uses: Use[] = ["general", "code", "reasoning", "vision", "light", "embedding"];
-  const quality = (m: Assessment) => (m.totalParams ?? m.params) + (m.tools ? 2 : 0);
-  return uses.map((use) => {
-    const forUse = list.filter((m) => m.uses.includes(use));
-    const smooth = forUse.filter((m) => m.fit === "smooth").sort((a, b) => quality(b) - quality(a));
-    const best = smooth[0];
-    const lighter = smooth.filter((m) => m !== best).sort((a, b) => (b.tokensPerSec ?? 0) - (a.tokensPerSec ?? 0))[0];
-    const ambitious = forUse.filter((m) => m.fit === "tight").sort((a, b) => quality(b) - quality(a))[0];
-    return { use, best: best?.name, lighter: lighter?.name, ambitious: ambitious?.name };
-  });
-}
+// The catalogue, assessments and recommendations live in modelLibrary.ts (no Node imports, usable by the interface).
+export * from "./modelLibrary";

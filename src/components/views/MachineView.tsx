@@ -1,9 +1,10 @@
 "use client";
 
-import { Brain, CheckCircle2, Code2, Cpu, Database, Eye, Feather, Gauge, HardDrive, Loader2, MemoryStick, MessageSquare, Play, RefreshCw, TriangleAlert, XCircle, Zap } from "lucide-react";
+import { Brain, CheckCircle2, Code2, Cpu, Database, Eye, Feather, Gauge, Hammer, HardDrive, Loader2, MemoryStick, MessageSquare, Play, RefreshCw, ShieldCheck, Star, TriangleAlert, XCircle, Zap } from "lucide-react";
 import { useState } from "react";
 import { useT } from "@/i18n";
-import type { Assessment, Hardware, Use } from "@/lib/machine";
+import type { Hardware } from "@/lib/machine";
+import { filterLibrary, ROLES, type Assessment, type LibraryModel, type LibrarySort, type MissingModel, type Role, type RoleRecommendation, type Use } from "@/lib/modelLibrary";
 import { api, useData } from "../api";
 import { Badge, Button, cx, ErrorNote, PageHeader } from "../ui";
 
@@ -12,8 +13,11 @@ type MachineInfo = {
   numCtx: number;
   defaults: { chat: string; embedding: string };
   ollama: { version?: string; installed: { name: string; size: number; parameter_size?: string }[]; loaded: { name: string; size: number; size_vram: number }[]; error?: string };
-  models: Assessment[];
+  models: LibraryModel[];
   recommendations: { use: Use; best?: string; lighter?: string; ambitious?: string }[];
+  measured: Record<string, number>;
+  roles: RoleRecommendation[];
+  missing: MissingModel[];
 };
 type Bench = { tokensPerSec?: number; promptTokensPerSec?: number; loadSec?: number; error?: string };
 
@@ -25,6 +29,17 @@ const USES: Record<Use, { label: string; hint: string; icon: typeof Brain }> = {
   light: { label: "Rapide et léger", hint: "Tâches simples, tri, résumés courts", icon: Feather },
   embedding: { label: "Embeddings (RAG)", hint: "Indexation et recherche dans les connaissances", icon: Database },
 };
+const ROLE_INFO: Record<Role, { label: string; hint: string; icon: typeof Brain }> = {
+  lead: { label: "Premier contact", hint: "Planifie, délègue et décide : outils et raisonnement", icon: Star },
+  builder: { label: "Développeur", hint: "Écrit le code avec les outils : fiable et rapide", icon: Hammer },
+  reviewer: { label: "Reviewer", hint: "Relit et vérifie le travail : la qualité avant la vitesse", icon: ShieldCheck },
+  embedding: { label: "Embeddings (RAG)", hint: "Indexation et recherche dans les connaissances", icon: Database },
+};
+const SORTS: { id: LibrarySort; label: string }[] = [
+  { id: "quality", label: "Qualité" },
+  { id: "speed", label: "Vitesse" },
+  { id: "size", label: "Taille" },
+];
 // Status colours carry an icon and a label too, never colour alone.
 const FIT = {
   smooth: { label: "Fluide", color: "#10b981", icon: CheckCircle2 },
@@ -38,6 +53,21 @@ function FitBadge({ fit }: { fit: Assessment["fit"] }) {
   return (
     <span className="inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: f.color }}>
       <f.icon size={12} /> {t(f.label)}
+    </span>
+  );
+}
+
+/** Expected quality, 1 to 5 (tier of the model library). */
+function TierMeter({ tier }: { tier: number }) {
+  const { t } = useT();
+  return (
+    <span className="inline-flex items-center gap-1.5" title={t("Qualité attendue : niveau {n} sur 5", { n: tier })}>
+      <span className="flex gap-0.5">
+        {[1, 2, 3, 4, 5].map((i) => (
+          <span key={i} className={cx("h-2.5 w-1.5 rounded-sm", i <= tier ? "bg-accent" : "bg-surface-3")} />
+        ))}
+      </span>
+      <span className="text-[11px] tabular-nums text-fg-muted">{tier}/5</span>
     </span>
   );
 }
@@ -58,7 +88,10 @@ export function MachineView({ onChange }: { onChange: () => void }) {
   const { t, lang } = useT();
   const info = useData<MachineInfo>("/api/machine");
   const [useFilter, setUseFilter] = useState<Use | null>(null);
-  const [hideTooBig, setHideTooBig] = useState(false);
+  const [roleFilter, setRoleFilter] = useState<Role | null>(null);
+  const [fitsOnly, setFitsOnly] = useState(false);
+  const [installedOnly, setInstalledOnly] = useState(false);
+  const [sort, setSort] = useState<LibrarySort>("quality");
   const [pulling, setPulling] = useState<{ model: string; pct?: number; status: string } | null>(null);
   const [bench, setBench] = useState<Record<string, Bench | "running">>({});
   const [error, setError] = useState<string>();
@@ -120,6 +153,8 @@ export function MachineView({ onChange }: { onChange: () => void }) {
     try {
       const r = await api<Bench>("/api/machine/bench", { method: "POST", json: { model } });
       setBench((b) => ({ ...b, [model]: r }));
+      // The measured speed is kept by the server: the library shows it instead of the estimate.
+      info.reload();
     } catch (e) {
       setBench((b) => ({ ...b, [model]: { error: e instanceof Error ? e.message : String(e) } }));
     }
@@ -148,7 +183,19 @@ export function MachineView({ onChange }: { onChange: () => void }) {
     );
   }
 
-  const catalog = (d?.models ?? []).filter((m) => (!useFilter || m.uses.includes(useFilter)) && (!hideTooBig || m.fit !== "too_big"));
+  const catalog = filterLibrary(d?.models ?? [], { profile: useFilter ?? undefined, role: roleFilter ?? undefined, fits: fitsOnly || undefined, installed: installedOnly || undefined, sort });
+  const chip = (on: boolean) => cx("rounded-full border px-2.5 py-1 text-xs", on ? "border-accent bg-accent/15" : "border-line text-fg-muted hover:text-fg");
+  const paramsText = (m: LibraryModel) => (m.totalParams ? t("{total}B ({active}B actifs)", { total: m.totalParams, active: m.params }) : `${m.params}B`);
+  const speed = (m: LibraryModel) =>
+    m.tokensPerSec === undefined ? (
+      "—"
+    ) : m.speedSource === "measured" ? (
+      <span title={t("Mesuré sur cette machine (estimation : ≈ {n} tok/s)", { n: m.estimatedTokensPerSec ?? "—" })}>
+        <b className="text-emerald-400">{m.tokensPerSec} tok/s</b> <span className="text-fg-subtle">{t("mesuré")}</span>
+      </span>
+    ) : (
+      `≈ ${m.tokensPerSec} tok/s`
+    );
   const maxNeed = Math.max(hw?.modelMemoryGB ?? 1, ...(d?.models ?? []).map((m) => m.needGB));
   const caps = (m: Assessment) => [m.tools && t("outils"), m.thinking && t("réflexion"), m.vision && t("images"), m.uses.includes("embedding") && "embeddings"].filter(Boolean).join(" · ");
 
@@ -291,7 +338,8 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                 <div className="overflow-hidden rounded-xl border border-line">
                   {d.ollama.installed.map((m) => {
                     const b = bench[m.name];
-                    const est = byName.get(m.name.replace(/:latest$/, ""))?.tokensPerSec;
+                    const est = byName.get(m.name.replace(/:latest$/, ""))?.estimatedTokensPerSec;
+                    const kept = d.measured[m.name.replace(/:latest$/, "")];
                     const isEmbedding = /embed|bge|nomic/i.test(m.name);
                     return (
                       <div key={m.name} className="flex flex-wrap items-center gap-3 border-b border-line bg-surface-1 px-4 py-2.5 text-sm last:border-0">
@@ -317,6 +365,8 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                                 {b.loadSec ? ` · ${t("chargement {n} s", { n: b.loadSec })}` : ""}
                               </span>
                             </span>
+                          ) : kept ? (
+                            <span className="text-xs text-fg-muted">{t("dernière mesure : {n} tok/s", { n: kept })}</span>
                           ) : null}
                           {!isEmbedding && (
                             <Button size="sm" variant="soft" onClick={() => runBench(m.name)} disabled={b === "running"}>
@@ -331,36 +381,119 @@ export function MachineView({ onChange }: { onChange: () => void }) {
               </section>
             )}
 
-            {/* full catalogue */}
+            {/* model library */}
             <section>
-              <div className="mb-3 flex flex-wrap items-center gap-2">
-                <h2 className="mr-2 text-sm font-semibold">{t("Catalogue")}</h2>
-                <button onClick={() => setUseFilter(null)} className={cx("rounded-full border px-2.5 py-1 text-xs", !useFilter ? "border-accent bg-accent/15" : "border-line text-fg-muted hover:text-fg")}>
+              <h2 className="text-sm font-semibold">{t("Bibliothèque de modèles")}</h2>
+              <p className="mb-3 text-xs text-fg-muted">{t("Modèles Ollama classés par profil, qualité et taille, jugés pour cette machine, avec les rôles qu'ils tiennent bien dans Millikin.")}</p>
+
+              {/* best model per Millikin role */}
+              <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2 2xl:grid-cols-4">
+                {d.roles.map((r) => {
+                  const role = ROLE_INFO[r.role];
+                  const best = r.best ? byName.get(r.best.name) : undefined;
+                  return (
+                    <div key={r.role} className="flex flex-col gap-2 rounded-xl border border-line bg-surface-1 p-3">
+                      <div className="flex items-start gap-2">
+                        <role.icon size={15} className="mt-0.5 text-accent" />
+                        <div>
+                          <div className="text-sm font-semibold">{t(role.label)}</div>
+                          <div className="text-[11px] text-fg-muted">{t(role.hint)}</div>
+                        </div>
+                      </div>
+                      {best ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-sm font-semibold">{best.name}</span>
+                          <FitBadge fit={best.fit} />
+                          <span className="ml-auto">{actions(best, r.role === "embedding" ? "embedding" : "chat")}</span>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-fg-subtle">{t("Aucun modèle de ce rôle ne tient confortablement dans la mémoire disponible.")}</div>
+                      )}
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-muted">
+                        {r.lighter && (
+                          <span>
+                            {t("Plus léger :")} <span className="font-mono text-fg">{r.lighter.name}</span>
+                          </span>
+                        )}
+                        {r.ambitious && (
+                          <span>
+                            {t("Plus ambitieux :")} <span className="font-mono text-fg">{r.ambitious.name}</span>
+                          </span>
+                        )}
+                        {r.installed && r.installed !== r.best?.name && (
+                          <span>
+                            {t("Déjà installé :")} <span className="font-mono text-fg">{r.installed}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {d.missing.length > 0 && (
+                <div className="mb-4 rounded-lg border border-line bg-surface-1 px-3 py-2 text-xs text-fg-muted">
+                  <span className="mr-2">{t("Conseillés mais pas installés ({size} à télécharger) :", { size: gb(d.missing.reduce((n, m) => n + m.sizeGB, 0)) })}</span>
+                  {d.missing.map((m) => (
+                    <span key={m.name} className="mr-3 inline-flex items-center gap-1">
+                      <span className="font-mono text-fg">{m.name}</span>
+                      <span className="text-fg-subtle">({gb(m.sizeGB)})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {/* filters */}
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <span className="mr-1 text-xs text-fg-subtle">{t("Profil")}</span>
+                <button onClick={() => setUseFilter(null)} className={chip(!useFilter)}>
                   {t("Tous")}
                 </button>
                 {(Object.keys(USES) as Use[]).map((u) => (
-                  <button
-                    key={u}
-                    onClick={() => setUseFilter(useFilter === u ? null : u)}
-                    className={cx("rounded-full border px-2.5 py-1 text-xs", useFilter === u ? "border-accent bg-accent/15" : "border-line text-fg-muted hover:text-fg")}
-                  >
+                  <button key={u} onClick={() => setUseFilter(useFilter === u ? null : u)} className={chip(useFilter === u)}>
                     {t(USES[u].label)}
                   </button>
                 ))}
-                <label className="ml-auto flex items-center gap-2 text-xs text-fg-muted">
-                  <input type="checkbox" checked={hideTooBig} onChange={(e) => setHideTooBig(e.target.checked)} className="accent-[var(--accent)]" />
-                  {t("Masquer les modèles trop lourds")}
-                </label>
               </div>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <span className="mr-1 text-xs text-fg-subtle">{t("Rôle")}</span>
+                <button onClick={() => setRoleFilter(null)} className={chip(!roleFilter)}>
+                  {t("Tous")}
+                </button>
+                {ROLES.map((r) => (
+                  <button key={r} onClick={() => setRoleFilter(roleFilter === r ? null : r)} className={chip(roleFilter === r)}>
+                    {t(ROLE_INFO[r].label)}
+                  </button>
+                ))}
+                <label className="ml-2 flex items-center gap-2 text-xs text-fg-muted">
+                  <input type="checkbox" checked={fitsOnly} onChange={(e) => setFitsOnly(e.target.checked)} className="accent-[var(--accent)]" />
+                  {t("Tient sur ma machine")}
+                </label>
+                <label className="flex items-center gap-2 text-xs text-fg-muted">
+                  <input type="checkbox" checked={installedOnly} onChange={(e) => setInstalledOnly(e.target.checked)} className="accent-[var(--accent)]" />
+                  {t("Installés seulement")}
+                </label>
+                <span className="ml-auto flex items-center gap-1 text-xs text-fg-subtle">
+                  {t("Trier par")}
+                  {SORTS.map((o) => (
+                    <button key={o.id} onClick={() => setSort(o.id)} className={chip(sort === o.id)}>
+                      {t(o.label)}
+                    </button>
+                  ))}
+                </span>
+              </div>
+
               <div className="overflow-x-auto rounded-xl border border-line">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-line bg-surface-1 text-left text-xs text-fg-muted">
                       <th className="px-4 py-2 font-medium">{t("Modèle")}</th>
+                      <th className="px-4 py-2 font-medium">{t("Qualité")}</th>
+                      <th className="px-4 py-2 font-medium">{t("Taille")}</th>
                       <th className="px-4 py-2 font-medium">{t("Mémoire nécessaire")}</th>
                       <th className="px-4 py-2 font-medium">{t("Verdict")}</th>
-                      <th className="px-4 py-2 text-right font-medium">{t("Vitesse estimée")}</th>
+                      <th className="px-4 py-2 text-right font-medium">{t("Débit")}</th>
                       <th className="px-4 py-2 font-medium">{t("Capacités")}</th>
+                      <th className="px-4 py-2 font-medium">{t("Rôles conseillés")}</th>
                       <th className="px-4 py-2" />
                     </tr>
                   </thead>
@@ -368,8 +501,21 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                     {catalog.map((m) => (
                       <tr key={m.name} className="border-b border-line last:border-0">
                         <td className="px-4 py-2">
-                          <div className="font-mono text-sm">{m.name}</div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-sm">{m.name}</span>
+                            {m.installed && <Badge>{t("installé")}</Badge>}
+                          </div>
                           <div className="text-[11px] text-fg-subtle">{t(m.note)}</div>
+                          {!m.installed && <div className="font-mono text-[10px] text-fg-subtle">ollama pull {m.name}</div>}
+                        </td>
+                        <td className="px-4 py-2">
+                          <TierMeter tier={m.tier} />
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-2 text-xs">
+                          <div>{gb(m.sizeGB)}</div>
+                          <div className="text-[11px] text-fg-subtle">
+                            {paramsText(m)} · {m.quant} · {t("contexte {n}K", { n: m.ctx })}
+                          </div>
                         </td>
                         <td className="w-56 px-4 py-2">
                           {/* need vs the memory available for models (dashed marker) */}
@@ -384,16 +530,27 @@ export function MachineView({ onChange }: { onChange: () => void }) {
                         <td className="px-4 py-2">
                           <FitBadge fit={m.fit} />
                         </td>
-                        <td className="px-4 py-2 text-right text-xs tabular-nums">{m.tokensPerSec ? `≈ ${m.tokensPerSec} tok/s` : "—"}</td>
+                        <td className="whitespace-nowrap px-4 py-2 text-right text-xs tabular-nums">{speed(m)}</td>
                         <td className="px-4 py-2 text-[11px] text-fg-muted">{caps(m) || "—"}</td>
+                        <td className="px-4 py-2">
+                          <div className="flex flex-wrap gap-1">{m.roles.length ? m.roles.map((r) => <Badge key={r}>{t(ROLE_INFO[r].label)}</Badge>) : <span className="text-[11px] text-fg-subtle">—</span>}</div>
+                        </td>
                         <td className="px-4 py-2 text-right">{actions(m, m.uses.includes("embedding") ? "embedding" : "chat")}</td>
                       </tr>
                     ))}
+                    {catalog.length === 0 && (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-6 text-center text-xs text-fg-subtle">
+                          {t("Aucun modèle ne correspond à ces filtres.")}
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
               <p className="mt-2 text-[11px] text-fg-subtle">
-                {t("Estimations : poids du modèle (quantification par défaut ≈ Q4) + cache de contexte. La vitesse dépend de la bande passante mémoire ; le test réel ci-dessus fait foi.")}
+                {t("Estimations : poids du modèle (quantification par défaut ≈ Q4) + cache de contexte. La vitesse dépend de la bande passante mémoire ; le test réel ci-dessus fait foi.")}{" "}
+                {t("Qualité : niveau de 1 (tri, réponses courtes) à 5 (meilleurs modèles locaux), d'après la génération, la taille et les bancs d'essai publiés.")}
               </p>
             </section>
           </div>

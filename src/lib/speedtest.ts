@@ -2,7 +2,7 @@
 // memory (Ollama). Ollama reports its own timings; OpenAI-compatible servers (vLLM, LM Studio…) are timed
 // from the stream. Result fields match the load test's (genTokensPerSec, promptTokensPerSec, loadMs,
 // memoryGB, ttftMs) so that both can share one implementation later.
-import { getSettings, list, setSettings, type Provider } from "./db";
+import { getSettings, list, measuredSpeeds, setSettings, type Provider } from "./db";
 import { ollamaBase, ollamaHeaders } from "./gateway";
 import { listProviderModels } from "./providers";
 
@@ -264,10 +264,6 @@ export async function measureSpeed(target: SpeedTarget, opts: SpeedOptions, onPr
 
 /** Keep the measured generation speed (tokens/s) of a model, read back by measuredSpeeds(). */
 export function saveSpeed(model: string, tokensPerSec: number) {
-  let speeds: Record<string, number> = {};
-  try {
-    speeds = JSON.parse(getSettings().model_speeds || "{}");
-  } catch {}
-  speeds[model] = tokensPerSec;
-  setSettings({ model_speeds: JSON.stringify(speeds) });
+  // Same key as the Machine page's speed test: the model name without ":latest".
+  setSettings({ model_speeds: JSON.stringify({ ...measuredSpeeds(), [model.replace(/:latest$/, "")]: tokensPerSec }) });
 }

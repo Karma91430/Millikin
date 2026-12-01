@@ -233,7 +233,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   credit_weights: JSON.stringify({ ollama: 0.1, openai: 1, anthropic: 1, "claude-code": 1, codex: 1 }),
   /** Automatic relaunches of a rejected or failed task before asking a person (0 = off). */
   task_auto_retries: "5",
-  /** Measured generation speed per model name, in tokens/s (JSON, written by millikin models speed). */
+  /** Measured generation speed per model, in tokens/s (JSON { model: tokens/s }), written by the Machine page's speed test and `millikin models speed`. */
   model_speeds: "{}",
 };
 
