@@ -1,0 +1,20 @@
+{
+  "_comment": "Open-weight models known to run with vLLM. Sizes are the weights on disk (GB) at the listed precision; vramGB is a rough total for weights + a moderate KV cache; vllmArgs are added to `serve`. Any Hugging Face repo id also works on the command line: presets only add defaults.",
+  "presets": [
+    { "id": "qwen3-32b", "repo": "Qwen/Qwen3-32B", "params": "32B dense", "precision": "bf16", "sizeGB": 66, "vramGB": 80, "uses": ["general", "reasoning", "code"], "maxLen": 32768, "gated": false },
+    { "id": "qwen3-30b-a3b", "repo": "Qwen/Qwen3-30B-A3B-Instruct-2507", "params": "30B MoE (3B active)", "precision": "bf16", "sizeGB": 61, "vramGB": 75, "uses": ["general", "builder"], "maxLen": 65536, "gated": false },
+    { "id": "qwen3-235b-a22b", "repo": "Qwen/Qwen3-235B-A22B-Instruct-2507", "params": "235B MoE (22B active)", "precision": "bf16", "sizeGB": 470, "vramGB": 560, "uses": ["general", "reasoning", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "qwen3-235b-a22b-fp8", "repo": "Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "params": "235B MoE (22B active)", "precision": "fp8", "sizeGB": 240, "vramGB": 300, "uses": ["general", "reasoning", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "qwen3-coder-30b", "repo": "Qwen/Qwen3-Coder-30B-A3B-Instruct", "params": "30B MoE (3B active)", "precision": "bf16", "sizeGB": 61, "vramGB": 75, "uses": ["code", "builder"], "maxLen": 65536, "gated": false },
+    { "id": "qwen3-coder-480b-fp8", "repo": "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", "params": "480B MoE (35B active)", "precision": "fp8", "sizeGB": 482, "vramGB": 600, "uses": ["code", "builder", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "gpt-oss-20b", "repo": "openai/gpt-oss-20b", "params": "21B MoE (3.6B active)", "precision": "mxfp4", "sizeGB": 14, "vramGB": 24, "uses": ["general", "reasoning", "builder"], "maxLen": 65536, "gated": false },
+    { "id": "gpt-oss-120b", "repo": "openai/gpt-oss-120b", "params": "117B MoE (5.1B active)", "precision": "mxfp4", "sizeGB": 65, "vramGB": 80, "uses": ["general", "reasoning", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "llama-3.3-70b", "repo": "meta-llama/Llama-3.3-70B-Instruct", "params": "70B dense", "precision": "bf16", "sizeGB": 141, "vramGB": 170, "uses": ["general", "lead"], "maxLen": 32768, "gated": true },
+    { "id": "glm-4.5-air", "repo": "zai-org/GLM-4.5-Air", "params": "106B MoE (12B active)", "precision": "bf16", "sizeGB": 221, "vramGB": 260, "uses": ["general", "code", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "glm-4.5-fp8", "repo": "zai-org/GLM-4.5-FP8", "params": "355B MoE (32B active)", "precision": "fp8", "sizeGB": 361, "vramGB": 440, "uses": ["general", "code", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "deepseek-v3.1", "repo": "deepseek-ai/DeepSeek-V3.1", "params": "671B MoE (37B active)", "precision": "fp8", "sizeGB": 690, "vramGB": 800, "uses": ["general", "reasoning", "code", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "kimi-k2", "repo": "moonshotai/Kimi-K2-Instruct", "params": "1T MoE (32B active)", "precision": "fp8", "sizeGB": 1030, "vramGB": 1150, "uses": ["general", "code", "lead"], "maxLen": 65536, "gated": false },
+    { "id": "devstral-small", "repo": "mistralai/Devstral-Small-2507", "params": "24B dense", "precision": "bf16", "sizeGB": 47, "vramGB": 60, "uses": ["code", "builder"], "maxLen": 65536, "gated": false, "vllmArgs": ["--tokenizer-mode", "mistral"] },
+    { "id": "gemma-3-27b", "repo": "google/gemma-3-27b-it", "params": "27B dense", "precision": "bf16", "sizeGB": 55, "vramGB": 70, "uses": ["general", "vision"], "maxLen": 32768, "gated": true }
+  ]
+}
