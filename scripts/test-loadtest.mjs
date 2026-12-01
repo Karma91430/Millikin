@@ -115,7 +115,7 @@ await test("sélection des modèles par rôle (recommandés / installés, formes
   assert.equal(byName(rec.lead.model).fit, "smooth");
   const inst = LT.pickRoleModels(lib36.recs, lib36.models, "installed");
   assert.equal(inst.lead.model, "qwen3:8b");
-  assert.equal(inst.builder.model, "qwen3:8b"); // general 8B + tools outranks the 7B coder on the quality score
+  assert.equal(inst.builder.model, "qwen2.5-coder:7b"); // the library's builder score favours code models
   assert.equal(inst.embedding.model, "nomic-embed-text");
   assert.ok(Object.values(inst).every((p) => p.installed));
   // missingForRoles shape: recommended but not installed, no duplicates, with the roles and the pull command.
@@ -130,7 +130,7 @@ await test("sélection des modèles par rôle (recommandés / installés, formes
   const best8 = lib8.recs.map((r) => r.best?.name).filter(Boolean);
   const full8 = LT.roleLibrary(fakeHw(8), 16384, [...new Set(lib8.missing.map((m) => m.name))]);
   assert.deepEqual(full8.missing, []);
-  assert.ok(best8.length >= 3);
+  assert.ok(best8.length >= 2); // 8 Go: no checked lead or reviewer runs smoothly, a builder and an embedding model do
   console.log(`  recommandés (36 Go) : ${Object.values(rec).map((p) => `${p.role}=${p.model}${p.installed ? "" : "*"}`).join(", ")}`);
 });
 
