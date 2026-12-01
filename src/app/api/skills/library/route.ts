@@ -1,5 +1,5 @@
 import { withAccess } from "@/lib/access";
-import { list, upsert, type Agent, type Skill } from "@/lib/db";
+import { list, upsert, userAgents, type Skill } from "@/lib/db";
 import { SKILL_LIBRARY } from "@/lib/skillLibrary";
 
 const key = (name: string) => name.trim().toLowerCase();
@@ -41,7 +41,7 @@ async function handlePOST(req: Request) {
   }
   let assigned = 0;
   if (assign)
-    for (const a of list<Agent>("agents")) {
+    for (const a of userAgents()) {
       const extra = wanted.filter((s) => s.profiles.includes(a.name)).map((s) => ids.get(s.name)!);
       const next = [...new Set([...(a.skill_ids ?? []), ...extra])];
       if (next.length !== (a.skill_ids ?? []).length) {

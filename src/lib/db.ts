@@ -120,6 +120,8 @@ const COLUMNS: [string, string, string][] = [
   ["usage_logs", "task_id", "TEXT DEFAULT ''"],
   ["conversations", "user_id", "TEXT DEFAULT ''"],
   ["agents", "rag", "TEXT DEFAULT '{}'"],
+  // Hidden test bench agent (bench teams of a chosen size); empty for the user's own agents.
+  ["agents", "bench", "TEXT DEFAULT ''"],
 ];
 
 const slugify = (s: string) =>
@@ -250,7 +252,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     table: "agents",
     json: ["tools", "skill_ids", "kb_ids", "mcp_ids", "rag"],
     bool: [],
-    cols: ["name", "role", "emoji", "color", "system_prompt", "model", "temperature", "think", "tools", "skill_ids", "kb_ids", "mcp_ids", "rag"],
+    cols: ["name", "role", "emoji", "color", "system_prompt", "model", "temperature", "think", "tools", "skill_ids", "kb_ids", "mcp_ids", "rag", "bench"],
     order: "created_at",
   },
   teams: {
@@ -374,7 +376,12 @@ export type Agent = {
   mcp_ids: string[];
   /** Filters and mode for the agent's own knowledge bases (kb_ids). */
   rag: Partial<AgentRag>;
+  /** Hidden test bench agent: never listed with the user's agents. */
+  bench?: string;
 };
+
+/** The user's own agents (without the hidden test bench agents). */
+export const userAgents = () => list<Agent>("agents").filter((a) => !a.bench);
 export type Team = {
   id: string;
   name: string;

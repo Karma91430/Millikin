@@ -25,9 +25,9 @@ function projectOf(entity: string, row: Record<string, unknown> | undefined): st
   return undefined;
 }
 
-/** Test bench projects (and their tasks and sprints) never show up in the lists. */
+/** Test bench projects (and their tasks and sprints) and hidden bench agents never show up in the lists. */
 function withoutBench(entity: string, rows: Record<string, unknown>[]) {
-  if (entity === "projects") return rows.filter((p) => !p.bench);
+  if (entity === "projects" || entity === "agents") return rows.filter((p) => !p.bench);
   if (entity === "tasks" || entity === "sprints") {
     const bench = new Set(list<Project & { bench?: string }>("projects").filter((p) => p.bench).map((p) => p.id));
     return bench.size ? rows.filter((r) => !bench.has(String(r.project_id ?? ""))) : rows;

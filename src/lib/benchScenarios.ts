@@ -175,3 +175,20 @@ Ajouter des tests (dossier tests/) et un README.`,
     ],
   },
 ];
+
+/**
+ * Hidden bench teams of a chosen size (load test), by built-in profile key. They only exist for the bench:
+ * their agents are flagged `bench` and never listed with the user's agents or teams.
+ * - entries: first contacts. The first one plans; the others are consulted during planning and review the
+ *   tickets (the task run picks a first contact other than the assignee, preferably one that runs commands).
+ * - builders: realise the tickets; the chain runs as many tickets side by side as there are builders.
+ */
+export type BenchTeam = { size: number; entries: string[]; builders: string[] };
+
+export const BENCH_TEAMS: BenchTeam[] = [
+  { size: 3, entries: ["tech-lead", "reviewer"], builders: ["fullstack"] },
+  { size: 5, entries: ["tech-lead", "reviewer"], builders: ["backend", "fullstack", "qa"] },
+  { size: 8, entries: ["tech-lead", "architecte", "reviewer"], builders: ["backend", "fullstack", "qa", "devops", "tech-writer"] },
+];
+export const BENCH_TEAM_SIZES = BENCH_TEAMS.map((t) => t.size);
+export const benchTeam = (size: number) => BENCH_TEAMS.find((t) => t.size === size);

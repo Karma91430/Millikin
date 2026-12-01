@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { assertCanCreateProject, assertTeamSize, denied, guard, guardProject } from "@/lib/access";
-import { db, get, getSettings, list, upsert, type Agent, type Project, type Team } from "@/lib/db";
+import { db, get, getSettings, upsert, userAgents, type Agent, type Project, type Team } from "@/lib/db";
 import { ALL_MODULES } from "@/lib/modules";
 import { BUILTIN_PROFILES } from "@/lib/profiles";
 import { rigorOf } from "@/lib/rigor";
@@ -13,7 +13,7 @@ function memberAgent(id: string): string | null {
   if (!id.startsWith("builtin:")) return get<Agent>("agents", id) ? id : null;
   const profile = BUILTIN_PROFILES.find((p) => p.id === id);
   if (!profile) return null;
-  const existing = list<Agent>("agents").find((a) => a.name === profile.name);
+  const existing = userAgents().find((a) => a.name === profile.name);
   if (existing) return existing.id;
   const { name, role, emoji, color, system_prompt, tools, think } = profile;
   return upsert<Agent>("agents", { name, role, emoji, color, system_prompt, tools, think, model: "", temperature: 0.4, skill_ids: [], kb_ids: [], mcp_ids: [] }).id;
@@ -31,7 +31,7 @@ export async function POST(req: Request) {
     user = guard(req, "edit");
     assertCanCreateProject(user);
     // Picking built-in profiles creates agents: that is agent management.
-    if (b.members?.some((m) => m.startsWith("builtin:")) && b.members.some((m) => !list<Agent>("agents").some((a) => a.id === m))) guard(req, "agents");
+    if (b.members?.some((m) => m.startsWith("builtin:")) && b.members.some((m) => !userAgents().some((a) => a.id === m))) guard(req, "agents");
     const template = b.template_id ? get<Team>("teams", b.template_id) : undefined;
     assertTeamSize(user, template ? specFromTeam(template).agent_ids.length : (b.members ?? []).length);
   } catch (e) {
