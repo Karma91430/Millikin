@@ -167,7 +167,7 @@ function printLoadTestReport(r: LoadTestReport) {
   );
   print();
   print(wrap(`${c.bold(`Taille d'équipe recommandée : ${r.recommendation.size ? `${r.recommendation.size} agents` : "non déterminée"}.`)} ${r.recommendation.reason}`, termWidth()));
-  print(c.dim(`TOK/S : débit du modèle / débit réel du projet · rapport complet : millikin loadtest show ${r.id}`));
+  print(c.dim(wrap(`TOK/S : débit du modèle / débit réel du projet · rapport complet : millikin loadtest show ${r.id}`, termWidth())));
 }
 
 async function loadtestRun(ctx: Ctx) {
@@ -364,7 +364,7 @@ function printSweepReport(r: SweepReport) {
   );
   print();
   print(wrap(`${c.bold(`Concurrence optimale : ${r.recommendation.concurrency ?? "non déterminée"}.`)} ${r.recommendation.reason}${r.recorded ? " Mémorisée comme limite « mesurée » du fournisseur pour ce modèle." : ""}`, termWidth()));
-  print(c.dim(`C : agents simultanés · PIC : appels modèle simultanés au plus fort · rapport complet : millikin loadtest parallel show ${r.id}`));
+  print(c.dim(wrap(`C : agents simultanés · PIC : appels modèle simultanés au plus fort · rapport complet : millikin loadtest parallel show ${r.id}`, termWidth())));
 }
 
 async function sweepRun(ctx: Ctx) {
