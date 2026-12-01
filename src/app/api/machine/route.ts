@@ -1,9 +1,25 @@
-import { getSettings, list, type Provider } from "@/lib/db";
+import { getSettings, list, measuredSpeeds, type Provider } from "@/lib/db";
 import { ollamaBase, ollamaHeaders } from "@/lib/gateway";
-import { assess, detectHardware, recommend } from "@/lib/machine";
+import { ALL_USES, detectHardware, filterLibrary, library, missingForRoles, recommend, recommendForRoles, ROLES, type LibraryFilter, type Role } from "@/lib/machine";
 
-/** Hardware, Ollama state and model recommendations for this machine. */
-export async function GET() {
+const bool = (v: string | null) => (v === null || v === "" ? undefined : v === "1" || v === "true");
+
+/** Library filters from the query: ?profile=code&role=builder&fits=1&installed=0&maxGB=12&sort=quality|speed|size */
+function filterFrom(q: URLSearchParams): LibraryFilter {
+  const pick = <T extends string>(v: string | null, allowed: readonly T[]) => (allowed.includes(v as T) ? (v as T) : undefined);
+  const maxGB = Number(q.get("maxGB"));
+  return {
+    profile: pick(q.get("profile"), ALL_USES),
+    role: pick<Role>(q.get("role"), ROLES),
+    fits: bool(q.get("fits")),
+    installed: bool(q.get("installed")),
+    maxGB: maxGB > 0 ? maxGB : undefined,
+    sort: pick(q.get("sort"), ["quality", "speed", "size"] as const),
+  };
+}
+
+/** Hardware, Ollama state, the model library judged for this machine (filterable) and recommendations by use and by Millikin role. */
+export async function GET(req: Request) {
   const hardware = await detectHardware();
   const s = getSettings();
   const numCtx = Number(s.num_ctx) || 16384;
@@ -28,7 +44,8 @@ export async function GET() {
       ollamaError = e instanceof Error ? e.message : String(e);
     }
   } else ollamaError = "Aucun hôte Ollama configuré";
-  const models = assess(hardware, numCtx, installed.map((m) => m.name));
+  const measured = measuredSpeeds();
+  const models = library(hardware, numCtx, installed.map((m) => m.name), measured);
   return Response.json({
     hardware,
     numCtx,
@@ -36,5 +53,9 @@ export async function GET() {
     ollama: { version, installed, loaded, error: ollamaError },
     models,
     recommendations: recommend(models),
+    measured,
+    library: filterLibrary(models, filterFrom(new URL(req.url).searchParams)),
+    roles: recommendForRoles(models),
+    missing: missingForRoles(models),
   });
 }

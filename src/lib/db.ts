@@ -227,6 +227,8 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   credit_weights: JSON.stringify({ ollama: 0.1, openai: 1, anthropic: 1, "claude-code": 1, codex: 1 }),
   /** Automatic relaunches of a rejected or failed task before asking a person (0 = off). */
   task_auto_retries: "5",
+  /** Generation speeds measured by the Machine page's speed test: JSON { model: tokens/s }. */
+  model_speeds: "{}",
 };
 
 export function getSettings(): Record<string, string> {
@@ -239,6 +241,15 @@ export function getSettings(): Record<string, string> {
 export function setSettings(values: Record<string, string>) {
   const st = db().prepare("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
   for (const [k, v] of Object.entries(values)) if (k in DEFAULT_SETTINGS) st.run(k, String(v ?? ""));
+}
+
+/** Generation speeds measured by the speed test, by model name (tokens/s). */
+export function measuredSpeeds(): Record<string, number> {
+  try {
+    return JSON.parse(getSettings().model_speeds || "{}");
+  } catch {
+    return {};
+  }
 }
 
 // ---------- generic entity CRUD ----------
