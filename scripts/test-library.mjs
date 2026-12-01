@@ -58,7 +58,7 @@ for (const [label, hw] of Object.entries(MACHINES)) {
   ok(q8.tokensPerSec === 7.5 && q8.measuredTokensPerSec === 7.5 && q8.speedSource === "measured" && q8.estimatedTokensPerSec > 0, "measured speed");
   const lib = library(hw, 16384, INSTALLED);
   ok(lib.find((m) => m.name === "qwen3:4b").speedSource === "estimated", "estimated speed");
-  ok(lib.every((m) => m.quant && Array.isArray(m.roles)), "library fields");
+  ok(lib.every((m) => m.quant && Array.isArray(m.roles) && m.backends.includes("ollama")), "library fields");
   ok(lib.find((m) => m.name === "gemma3:12b").roles.length === 0, "no agent role without tools");
   ok(lib.find((m) => m.name === "qwen3-coder:30b").roles.includes("builder") && !lib.find((m) => m.name === "qwen3-coder:30b").roles.includes("lead"), "code specialist builds, does not lead");
 

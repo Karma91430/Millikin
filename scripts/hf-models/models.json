@@ -1,5 +1,5 @@
 {
-  "_comment": "Open-weight models known to run with vLLM. Sizes are the weights on disk (GB) at the listed precision; vramGB is a rough total for weights + a moderate KV cache; vllmArgs are added to `serve`. Any Hugging Face repo id also works on the command line: presets only add defaults.",
+  "_comment": "Open-weight models known to run with vLLM. Sizes are the weights on disk (GB) at the listed precision; vramGB is a rough total for weights + a moderate KV cache; vllmArgs are added to `serve`. Embedding presets (kind: embedding) are served in vLLM's pooling mode (poolingArgs, overridable with --pooling-args) on port 8001 by default; include lists the files to download when the repo has no safetensors. Any Hugging Face repo id also works on the command line: presets only add defaults.",
   "presets": [
     { "id": "qwen3-32b", "repo": "Qwen/Qwen3-32B", "params": "32B dense", "precision": "bf16", "sizeGB": 66, "vramGB": 80, "uses": ["general", "reasoning", "code"], "maxLen": 32768, "gated": false },
     { "id": "qwen3-30b-a3b", "repo": "Qwen/Qwen3-30B-A3B-Instruct-2507", "params": "30B MoE (3B active)", "precision": "bf16", "sizeGB": 61, "vramGB": 75, "uses": ["general", "builder"], "maxLen": 65536, "gated": false },
@@ -15,6 +15,9 @@
     { "id": "deepseek-v3.1", "repo": "deepseek-ai/DeepSeek-V3.1", "params": "671B MoE (37B active)", "precision": "fp8", "sizeGB": 690, "vramGB": 800, "uses": ["general", "reasoning", "code", "lead"], "maxLen": 65536, "gated": false },
     { "id": "kimi-k2", "repo": "moonshotai/Kimi-K2-Instruct", "params": "1T MoE (32B active)", "precision": "fp8", "sizeGB": 1030, "vramGB": 1150, "uses": ["general", "code", "lead"], "maxLen": 65536, "gated": false },
     { "id": "devstral-small", "repo": "mistralai/Devstral-Small-2507", "params": "24B dense", "precision": "bf16", "sizeGB": 47, "vramGB": 60, "uses": ["code", "builder"], "maxLen": 65536, "gated": false, "vllmArgs": ["--tokenizer-mode", "mistral"] },
-    { "id": "gemma-3-27b", "repo": "google/gemma-3-27b-it", "params": "27B dense", "precision": "bf16", "sizeGB": 55, "vramGB": 70, "uses": ["general", "vision"], "maxLen": 32768, "gated": true }
+    { "id": "gemma-3-27b", "repo": "google/gemma-3-27b-it", "params": "27B dense", "precision": "bf16", "sizeGB": 55, "vramGB": 70, "uses": ["general", "vision"], "maxLen": 32768, "gated": true },
+    { "id": "qwen3-embedding-0.6b", "repo": "Qwen/Qwen3-Embedding-0.6B", "kind": "embedding", "params": "0.6B dense", "precision": "bf16", "sizeGB": 1.2, "vramGB": 4, "uses": ["embedding"], "maxLen": 32768, "gated": false, "poolingArgs": ["--runner", "pooling", "--convert", "embed"] },
+    { "id": "qwen3-embedding-8b", "repo": "Qwen/Qwen3-Embedding-8B", "kind": "embedding", "params": "7.6B dense", "precision": "bf16", "sizeGB": 15.1, "vramGB": 24, "uses": ["embedding"], "maxLen": 32768, "gated": false, "poolingArgs": ["--runner", "pooling", "--convert", "embed"] },
+    { "id": "bge-m3", "repo": "BAAI/bge-m3", "kind": "embedding", "params": "0.57B dense", "precision": "fp32", "sizeGB": 2.3, "vramGB": 4, "uses": ["embedding"], "maxLen": 8192, "gated": false, "poolingArgs": ["--runner", "pooling"], "include": ["*.bin", "*.json", "*.model", "*.txt"] }
   ]
 }

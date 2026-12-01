@@ -10,10 +10,13 @@ Two ways to run a model:
 
 Only the standard library is needed to inspect models; downloading needs `huggingface_hub`
 (pip install -U "huggingface_hub[hf_transfer]"). Run `hfmodels.py --help` or `hfmodels.py <command> --help`.
+Besides the presets (models.json: vLLM settings), `list --catalog` and `info` read Millikin's extended model
+catalogue (src/lib/modelCatalog.json, or the resynced copy in $MILLIKIN_DATA_DIR).
 """
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import ssl
@@ -25,6 +28,7 @@ import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
 PRESETS = {p["id"]: p for p in json.loads((HERE / "models.json").read_text())["presets"]}
 MODELS_DIR = Path(os.environ.get("MODELS_DIR", Path.home() / "models")).expanduser()
 HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
@@ -34,6 +38,11 @@ LLAMA_CPP_REF = os.environ.get("LLAMA_CPP_REF", "b6500")
 LLAMA_CPP_DIR = Path(os.environ.get("LLAMA_CPP_DIR", MODELS_DIR / ".llama.cpp")).expanduser()
 # Weights, configs and tokenizers only: skips duplicate formats (.bin, .pth, original/, gguf).
 WEIGHT_PATTERNS = ["*.safetensors", "*.json", "*.model", "*.tiktoken", "*.txt", "*.jinja", "*.py"]
+CHAT_PORT, EMBED_PORT = 8000, 8001
+# Pooling mode of vLLM for embedding models (vLLM docs, docs/models/pooling_models/README.md of v0.34.0:
+# `--runner pooling`, plus `--convert embed` for models declared as causal LMs). Override with
+# --pooling-args or VLLM_POOLING_ARGS if another vLLM version names them differently.
+DEFAULT_POOLING_ARGS = ["--runner", "pooling"]
 
 
 # ---------------------------------------------------------------- helpers
@@ -105,6 +114,115 @@ def hf_api(path):
         if e.code == 404:
             die(f"{path}: not found on {HF_ENDPOINT}")
         raise
+
+
+def hf_api_soft(path):
+    """hf_api without exiting: None when the Hub cannot be reached or refuses (offline host, gated repo)."""
+    try:
+        req = urllib.request.Request(f"{HF_ENDPOINT}/api/{path}")
+        token = hf_token()
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        with urllib.request.urlopen(req, timeout=30, context=ssl_context()) as r:
+            return json.loads(r.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- Millikin's extended catalogue
+
+_CATALOG = None
+
+
+def catalog_file():
+    """The resynced catalogue in the data folder, else the snapshot shipped with the code."""
+    data = Path(os.environ.get("MILLIKIN_DATA_DIR") or REPO_ROOT / "data")
+    for f in (data / "model-catalog.json", REPO_ROOT / "src" / "lib" / "modelCatalog.json"):
+        if f.exists():
+            return f
+    return None
+
+
+def catalog():
+    global _CATALOG
+    if _CATALOG is None:
+        f = catalog_file()
+        try:
+            _CATALOG = json.loads(f.read_text())["models"] if f else []
+        except (OSError, ValueError, KeyError):
+            _CATALOG = []
+    return _CATALOG
+
+
+def catalog_entry(repo):
+    """(model, source) of the catalogue that carries this Hugging Face repo, or (None, None)."""
+    r = repo.lower()
+    for m in catalog():
+        for s in m.get("sources", []):
+            if s.get("kind") == "huggingface" and s["repo"].lower() == r:
+                return m, s
+    return None, None
+
+
+# ---------------------------------------------------------------- what a repo is
+
+def chat_template(info):
+    t = ((info.get("config") or {}).get("tokenizer_config") or {}).get("chat_template")
+    return bool(t) or bool((info.get("config") or {}).get("chat_template_jinja"))
+
+
+def custom_code(info):
+    """The repo ships its own modelling code (config.auto_map or the custom_code tag)."""
+    return bool((info.get("config") or {}).get("auto_map")) or "custom_code" in (info.get("tags") or [])
+
+
+def is_embedding(repo, preset, info=None):
+    entry, _ = catalog_entry(repo)
+    tags = (info or {}).get("tags") or []
+    return (preset.get("kind") == "embedding" or "embedding" in ((entry or {}).get("caps") or [])
+            or (info or {}).get("pipeline_tag") in ("feature-extraction", "sentence-similarity")
+            or "sentence-transformers" in tags)
+
+
+def is_base_model(repo, info):
+    """A pretrained model without chat tuning: its name says so, or it has neither chat template nor chat tag."""
+    if re.search(r"(^|[-_.])base($|[-_.])", repo.split("/")[-1].lower()):
+        return True
+    tags = info.get("tags") or []
+    if info.get("pipeline_tag") not in (None, "text-generation") or not tags:
+        return False
+    return not (chat_template(info) or "conversational" in tags or "mistral-common" in tags)
+
+
+def precision(info):
+    """Dominant dtype of the safetensors weights, with the quantisation method when there is one."""
+    params = (info.get("safetensors") or {}).get("parameters") or {}
+    top = max(params, key=params.get) if params else "?"
+    q = ((info.get("config") or {}).get("quantization_config") or {}).get("quant_method")
+    return f"{top} ({q})" if q else top
+
+
+def moe(info):
+    c = info.get("config") or {}
+    per_tok = c.get("num_experts_per_tok")
+    total = c.get("num_experts") or c.get("n_routed_experts") or c.get("num_local_experts")
+    if not per_tok:
+        return None
+    return f"{per_tok} experts per token" + (f" of {total}" if total else "")
+
+
+def repo_meta(repo, local=None):
+    """Config and tags of a repo: the Hub when reachable, else the config.json of the local copy."""
+    info = hf_api_soft(f"models/{repo}")
+    if info:
+        return info
+    cfg = (local or local_dir(repo)) / "config.json"
+    if cfg.exists():
+        try:
+            return {"config": json.loads(cfg.read_text()), "tags": []}
+        except ValueError:
+            pass
+    return None
 
 
 def matches(name, patterns):
@@ -201,6 +319,8 @@ def cmd_doctor(a):
 def cmd_list(a):
     g = gpus()
     total = sum(m for _, m in g) / 1024 if g else None
+    if a.catalog:
+        return list_catalog(a, total)
     if total:
         print(f"{len(g)} GPU(s), {total:.0f} GiB in total. 'fits' = enough GPU memory on this machine.\n")
     print(f"{'preset':22} {'size':>7} {'vram':>7}  {'fits':4}  {'params':24} repo")
@@ -212,7 +332,43 @@ def cmd_list(a):
             continue
         gated = "  (gated)" if p["gated"] else ""
         print(f"{p['id']:22} {p['sizeGB']:>5}GB {p['vramGB']:>5}GB  {fits:4}  {p['params']:24} {p['repo']}{gated}")
-    print("\nAny other Hugging Face repo id works too, e.g. `hfmodels.py info mistralai/Mistral-Small-3.2-24B-Instruct-2506`.")
+    print("\nAny other Hugging Face repo id works too, e.g. `hfmodels.py info mistralai/Mistral-Small-3.2-24B-Instruct-2506`;")
+    print("`list --catalog` searches Millikin's extended catalogue.")
+    return 0
+
+
+VLLM_FORMATS = ("bf16", "fp16", "fp32", "fp8", "nvfp4", "mxfp4", "awq", "gptq", "int8", "int4")
+
+
+def list_catalog(a, total_gb):
+    """Hugging Face repos of the extended catalogue that vLLM can serve, most downloaded first."""
+    words = (a.search or "").lower().split()
+    rows = []
+    for m in catalog():
+        hay = " ".join([m["name"], m.get("family", ""), m.get("publisher", "")] + [s.get("repo") or s.get("tag") for s in m["sources"]]).lower()
+        if any(w not in hay for w in words):
+            continue
+        if a.use == "embedding" and "embedding" not in m.get("caps", []):
+            continue
+        for s in m["sources"]:
+            if s.get("kind") != "huggingface" or s["format"] not in VLLM_FORMATS or s.get("vllm") is False:
+                continue
+            size = s.get("sizeGB")
+            fits = "-" if total_gb is None or not size else ("yes" if size * 1.25 <= total_gb * 0.9 else "no")
+            if a.fits and fits != "yes":
+                continue
+            rows.append((s.get("downloads") or 0, s, m, fits))
+    rows.sort(key=lambda r: -r[0])
+    f = catalog_file()
+    print(f"catalogue: {f.relative_to(REPO_ROOT) if f and REPO_ROOT in f.parents else f or 'none'} · vLLM ✓ = architecture listed by vLLM, ? = unknown\n")
+    print(f"{'repo':58} {'format':6} {'size':>7} {'params':>8}  {'vLLM':4}  {'fits':4}  licence")
+    for _, s, m, fits in rows[:a.limit]:
+        size = (f"{s['sizeGB']:.1f}GB" if s["sizeGB"] < 10 else f"{s['sizeGB']:.0f}GB") if s.get("sizeGB") else "?"
+        total = m.get("totalParams") or m.get("params")
+        params = f"{total:g}B" if total else "?"
+        gated = " (gated)" if s.get("gated") else ""
+        print(f"{s['repo'][:58]:58} {s['format']:6} {size:>7} {params:>8}  {'✓' if s.get('vllm') else '?':4}  {fits:4}  {m.get('license') or '?'}{gated}")
+    print(f"\n{len(rows)} repo(s){f', first {a.limit} shown (--limit)' if len(rows) > a.limit else ''}.")
     return 0
 
 
@@ -222,9 +378,30 @@ def cmd_info(a):
     weights = selected(files, WEIGHT_PATTERNS)
     size = sum(s for _, s in weights) / 1e9
     card = info.get("cardData") or {}
+    config = info.get("config") or {}
+    total = (info.get("safetensors") or {}).get("total")
     print(f"repo        {repo}  (revision {a.revision}, sha {info.get('sha', '?')[:12]})")
     print(f"licence     {card.get('license', '?')}{'  · gated: accept it on the model page' if info.get('gated') else ''}")
     print(f"download    {size:.1f} GB in {len(weights)} files (safetensors + configs + tokenizer)")
+    arch = (config.get("architectures") or ["?"])[0]
+    print(f"model       {arch} · model_type {config.get('model_type', '?')}" + (f" · {total / 1e9:.1f}B parameters" if total else ""))
+    print(f"precision   {precision(info)}")
+    if moe(info):
+        print(f"MoE         {moe(info)}")
+    entry, src = catalog_entry(repo)
+    if entry:
+        vllm = {True: "architecture supported by vLLM", False: "architecture NOT listed by vLLM (GGUF or unsupported)", None: "vLLM support unknown"}[src.get("vllm")]
+        others = [s.get("repo") or s.get("tag") for s in entry["sources"] if s is not src]
+        print(f"catalogue   {entry['name']} · {vllm}" + (f" · context {entry['ctx']}K" if entry.get("ctx") else ""))
+        if others:
+            print(f"            other sources: {', '.join(others[:6])}")
+    if custom_code(info):
+        print("warning     custom code: the repo ships its own Python modelling code (auto_map / custom_code).\n"
+              "            vLLM may not have this architecture natively. Serving it needs `serve --trust-remote-code`,\n"
+              "            which RUNS the repo's Python code: read it first. `-- --model-impl transformers` may help (slower).")
+    if is_base_model(repo, info):
+        print("warning     base model (not instruct/chat): no chat format and no reliable tool calls, so it suits\n"
+              "            Millikin's agents poorly. Prefer the instruct variant when there is one.")
     if preset:
         print(f"preset      {preset['id']} · {preset['params']} · {preset['precision']} · ~{preset['vramGB']} GB GPU memory")
     g = gpus()
@@ -239,9 +416,9 @@ def cmd_info(a):
 
 
 def cmd_download(a):
-    repo, _ = resolve(a.model)
+    repo, preset = resolve(a.model)
     _, files = repo_files(repo, a.revision)
-    patterns = a.include or WEIGHT_PATTERNS
+    patterns = a.include or preset.get("include") or WEIGHT_PATTERNS
     size = sum(s for _, s in selected(files, patterns)) / 1e9
     dest = local_dir(repo)
     free = free_gb(MODELS_DIR)
@@ -267,7 +444,16 @@ def cmd_download(a):
     return 0
 
 
-def serve_command(repo, preset, a):
+def pooling_args(preset, a):
+    if a.pooling_args is not None:
+        return shlex.split(a.pooling_args)
+    if os.environ.get("VLLM_POOLING_ARGS") is not None:
+        return shlex.split(os.environ["VLLM_POOLING_ARGS"])
+    return preset.get("poolingArgs", DEFAULT_POOLING_ARGS)
+
+
+def serve_command(repo, preset, a, kind="chat"):
+    """kind: chat (tool-call parser), base (no parser: no reliable tool calls) or embedding (pooling runner, no parser)."""
     g = gpus()
     src = local_dir(repo)
     model_arg = "/models/" + src.name if src.exists() else repo
@@ -275,8 +461,13 @@ def serve_command(repo, preset, a):
     name = a.name or preset.get("id") or repo.split("/")[-1].lower()
     args = ["--model", model_arg, "--served-model-name", name, "--tensor-parallel-size", tp,
             "--pipeline-parallel-size", a.pp, "--max-model-len", a.max_len or preset.get("maxLen", 32768),
-            "--gpu-memory-utilization", a.gpu_util, "--host", "0.0.0.0", "--port", a.port,
-            "--enable-auto-tool-choice", "--tool-call-parser", a.tool_parser or tool_parser(repo)]
+            "--gpu-memory-utilization", a.gpu_util, "--host", "0.0.0.0", "--port", a.port]
+    if kind == "chat":
+        args += ["--enable-auto-tool-choice", "--tool-call-parser", a.tool_parser or tool_parser(repo)]
+    elif kind == "embedding":
+        args += pooling_args(preset, a)
+    if a.trust_remote_code:
+        args += ["--trust-remote-code"]
     if a.api_key:
         args += ["--api-key", a.api_key]
     args += preset.get("vllmArgs", []) + a.extra
@@ -320,15 +511,33 @@ def port_in_use(port):
 
 def cmd_serve(a):
     repo, preset = resolve(a.model)
+    meta = repo_meta(repo)
+    if meta is None:
+        print("note: could not read the repo's config (Hub unreachable, no local copy): custom code and model kind not checked")
+    meta = meta or {}
+    kind = "embedding" if is_embedding(repo, preset, meta) else "base" if meta and is_base_model(repo, meta) else "chat"
+    if a.port is None:
+        a.port = EMBED_PORT if kind == "embedding" else CHAT_PORT
+    if custom_code(meta) and not a.trust_remote_code:
+        die(f"{repo} ships its own Python modelling code (auto_map / custom_code): vLLM may not support it natively.\n"
+            "Serving it means running that code: read it on the model page first, then add --trust-remote-code\n"
+            "(and possibly `-- --model-impl transformers`, slower).")
+    if kind == "base":
+        print(f"note: {repo} looks like a base model (not instruct/chat): served without a tool-call parser; "
+              "Millikin's agents need chat and tool calls, prefer the instruct variant.")
     if not a.print and port_in_use(a.port):
         die(f"port {a.port} is already in use, probably by a running vLLM server. Point Millikin at it as is "
             f"(check it with `smoke --url http://127.0.0.1:{a.port}/v1`), or serve this model on another port "
             f"and other GPUs: --port {a.port + 1} -- --device ... / CUDA_VISIBLE_DEVICES.")
     if not local_dir(repo).exists():
         print(f"note: no local copy in {local_dir(repo)}; vLLM will download {repo} itself on first start")
-    cmd, name = serve_command(repo, preset, a)
-    print(f"\nMillikin: add an \"OpenAI-compatible\" provider with base URL http://<this-host>:{a.port}/v1"
-          f" and model \"{name}\"{' (and the API key)' if a.api_key else ''}.\n")
+    cmd, name = serve_command(repo, preset, a, kind)
+    if kind == "embedding":
+        print(f"\nMillikin: embedding model on port {a.port} (next to the chat server on {CHAT_PORT}): add an \"OpenAI-compatible\""
+              f" provider with base URL http://<this-host>:{a.port}/v1 and pick \"{name}\" as the embedding model.\n")
+    else:
+        print(f"\nMillikin: add an \"OpenAI-compatible\" provider with base URL http://<this-host>:{a.port}/v1"
+              f" and model \"{name}\"{' (and the API key)' if a.api_key else ''}.\n")
     return run(cmd, dry=a.print)
 
 
@@ -399,14 +608,17 @@ def cmd_gguf(a):
 def main():
     p = argparse.ArgumentParser(prog="hfmodels.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                 epilog="Environment: MODELS_DIR (default ~/models), HF_TOKEN (gated models), HF_ENDPOINT, "
-                                       "VLLM_IMAGE, LLAMA_CPP_REF, LLAMA_CPP_DIR.")
+                                       "VLLM_IMAGE, VLLM_POOLING_ARGS, LLAMA_CPP_REF, LLAMA_CPP_DIR, MILLIKIN_DATA_DIR.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("doctor", help="check GPUs, disk, Docker/NVIDIA runtime, huggingface_hub, token")
 
     s = sub.add_parser("list", help="presets with size, GPU memory and whether they fit here")
-    s.add_argument("--use", help="general, reasoning, code, vision, lead, builder")
+    s.add_argument("--use", help="general, reasoning, code, vision, embedding, lead, builder")
     s.add_argument("--fits", action="store_true", help="only presets that fit in this machine's GPU memory")
+    s.add_argument("--catalog", action="store_true", help="search Millikin's extended catalogue instead of the presets")
+    s.add_argument("--search", help="with --catalog: words to find in the repo, family or publisher")
+    s.add_argument("--limit", type=int, default=40, help="with --catalog: rows shown (default 40)")
 
     s = sub.add_parser("info", help="size, licence, gating and suggested GPU split of a preset or repo")
     s.add_argument("model")
@@ -425,12 +637,16 @@ def main():
     s.add_argument("model")
     s.add_argument("--tp", type=int, help="tensor parallel size (default: smallest GPU count that holds the model)")
     s.add_argument("--pp", type=int, default=1, help="pipeline parallel size (>1 = several nodes, see README)")
-    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--port", type=int, help=f"default {CHAT_PORT}, {EMBED_PORT} for an embedding model (both can run side by side)")
     s.add_argument("--max-len", type=int, help="context length (default from the preset, else 32768)")
     s.add_argument("--gpu-util", type=float, default=0.90)
     s.add_argument("--name", help="model name exposed by the API (default: preset id)")
     s.add_argument("--tool-parser", help="vLLM tool-call parser (default: guessed from the model family)")
     s.add_argument("--api-key", help="require this key on the API")
+    s.add_argument("--trust-remote-code", action="store_true",
+                   help="allow a repo with its own Python modelling code (it runs that code: read it first)")
+    s.add_argument("--pooling-args", help=f"embedding models: vLLM pooling options (default: preset, VLLM_POOLING_ARGS, "
+                                          f"else \"{' '.join(DEFAULT_POOLING_ARGS)}\")")
     s.add_argument("--no-docker", action="store_true", help="use the vllm command of this Python environment")
     s.add_argument("--print", action="store_true", help="print the command without running it")
     s.epilog = "Arguments after -- go to vLLM unchanged, e.g. `serve qwen3-32b -- --enable-prefix-caching`."
