@@ -1,5 +1,5 @@
 import { assertCanCreateProject, assertTeamSize, denied, guard, guardProject } from "@/lib/access";
-import { db, list, type Agent } from "@/lib/db";
+import { db, userAgents } from "@/lib/db";
 import { createProject, deleteProject, projectTeamSize, type ProjectInput } from "@/lib/projects";
 
 /**
@@ -14,7 +14,7 @@ export async function POST(req: Request) {
     user = guard(req, "edit");
     assertCanCreateProject(user);
     // Picking built-in profiles creates agents: that is agent management.
-    if (b.members?.some((m) => m.startsWith("builtin:")) && b.members.some((m) => !list<Agent>("agents").some((a) => a.id === m))) guard(req, "agents");
+    if (b.members?.some((m) => m.startsWith("builtin:")) && b.members.some((m) => !userAgents().some((a) => a.id === m))) guard(req, "agents");
     assertTeamSize(user, projectTeamSize(b));
   } catch (e) {
     return denied(e);

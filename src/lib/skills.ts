@@ -1,5 +1,5 @@
 // Built-in skill library: install state and installation (shared by the API and the CLI).
-import { list, upsert, type Agent, type Skill } from "./db";
+import { list, upsert, userAgents, type Agent, type Skill } from "./db";
 import { SKILL_LIBRARY } from "./skillLibrary";
 
 const key = (name: string) => name.trim().toLowerCase();
@@ -38,7 +38,7 @@ export function installLibrarySkills({ names, update, assign }: { names?: string
   }
   let assigned = 0;
   if (assign)
-    for (const a of list<Agent>("agents")) {
+    for (const a of userAgents()) {
       const extra = wanted.filter((s) => s.profiles.includes(a.name)).map((s) => ids.get(s.name)!);
       const next = [...new Set([...(a.skill_ids ?? []), ...extra])];
       if (next.length !== (a.skill_ids ?? []).length) {

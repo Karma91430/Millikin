@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS run_locks (
   key TEXT PRIMARY KEY, run_id TEXT NOT NULL, title TEXT DEFAULT '', target_type TEXT DEFAULT '', target_id TEXT DEFAULT '',
   owner TEXT NOT NULL, label TEXT DEFAULT '', pid INTEGER, host TEXT DEFAULT '', started_at INTEGER, heartbeat_at INTEGER,
   expires_at INTEGER, stop_requested INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS loadtest_runs (
+  id TEXT PRIMARY KEY, status TEXT DEFAULT 'running', options TEXT DEFAULT '{}', plan TEXT DEFAULT 'null', stages TEXT DEFAULT '[]',
+  machine TEXT DEFAULT 'null', sizes TEXT DEFAULT '[]', report TEXT DEFAULT 'null', error TEXT DEFAULT '',
+  created_at INTEGER, ended_at INTEGER);
 `;
 
 // Columns added after the first release: [table, column, definition].
@@ -126,6 +130,8 @@ const COLUMNS: [string, string, string][] = [
   ["usage_logs", "task_id", "TEXT DEFAULT ''"],
   ["conversations", "user_id", "TEXT DEFAULT ''"],
   ["agents", "rag", "TEXT DEFAULT '{}'"],
+  // Hidden test bench agent (bench teams of a chosen size); empty for the user's own agents.
+  ["agents", "bench", "TEXT DEFAULT ''"],
 ];
 
 const slugify = (s: string) =>
@@ -268,7 +274,7 @@ export const ENTITIES: Record<string, EntityDef> = {
     table: "agents",
     json: ["tools", "skill_ids", "kb_ids", "mcp_ids", "rag"],
     bool: [],
-    cols: ["name", "role", "emoji", "color", "system_prompt", "model", "temperature", "think", "tools", "skill_ids", "kb_ids", "mcp_ids", "rag"],
+    cols: ["name", "role", "emoji", "color", "system_prompt", "model", "temperature", "think", "tools", "skill_ids", "kb_ids", "mcp_ids", "rag", "bench"],
     order: "created_at",
   },
   teams: {
@@ -392,7 +398,12 @@ export type Agent = {
   mcp_ids: string[];
   /** Filters and mode for the agent's own knowledge bases (kb_ids). */
   rag: Partial<AgentRag>;
+  /** Hidden test bench agent: never listed with the user's agents. */
+  bench?: string;
 };
+
+/** The user's own agents (without the hidden test bench agents). */
+export const userAgents = () => list<Agent>("agents").filter((a) => !a.bench);
 export type Team = {
   id: string;
   name: string;

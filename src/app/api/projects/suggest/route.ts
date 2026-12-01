@@ -1,5 +1,5 @@
 import { withAccess } from "@/lib/access";
-import { list, type Agent } from "@/lib/db";
+import { userAgents } from "@/lib/db";
 import { complete } from "@/lib/gateway";
 import { ALL_MODULES, PROJECT_MODULES } from "@/lib/modules";
 import { BUILTIN_PROFILES } from "@/lib/profiles";
@@ -45,7 +45,7 @@ ${PROJECT_MODULES.map((m) => `- ${m.id} : ${m.label} — ${m.description}`).join
     }
 
     // Team: a closed list of candidates (existing agents first, then profiles not instantiated yet).
-    const agents = list<Agent>("agents");
+    const agents = userAgents();
     const candidates = [
       ...agents.map((a) => ({ id: a.id, label: a.name, role: a.role })),
       ...BUILTIN_PROFILES.filter((p) => !agents.some((a) => a.name === p.name)).map((p) => ({ id: p.id, label: p.name, role: p.role })),

@@ -5,10 +5,11 @@ import { execFile, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { BENCH_SCENARIOS, type BenchCheck, type BenchScenario } from "./benchScenarios";
-import { db, dataDir, list, newId, now, remove, upsert, type Agent, type Project, type Task } from "./db";
+import { BENCH_SCENARIOS, benchTeam, type BenchCheck, type BenchScenario } from "./benchScenarios";
+import { db, dataDir, list, newId, now, remove, upsert, userAgents, type Agent, type Project, type Task } from "./db";
 import { resolveModel, withModelOverride } from "./gateway";
 import { startPlanRun } from "./planner";
+import { BUILTIN_PROFILES } from "./profiles";
 import { type Rigor } from "./rigor";
 import { stopRun, type Run } from "./runs";
 import { startChainRun } from "./taskrun";
@@ -22,6 +23,10 @@ export type BenchConfig = {
   rigor: Rigor;
   /** Reference run: the scenario is given directly to this engine's own CLI agent (Claude Code or Codex), without Millikin. */
   baseline?: string;
+  /** Hidden bench team of this size (BENCH_TEAMS) instead of the scenario's own agents; absent = the scenario's team. */
+  teamSize?: number;
+  /** Tickets run side by side (default: 2, or the number of builders of a sized team). */
+  parallel?: number;
 };
 
 export type BenchResult = {
@@ -39,6 +44,10 @@ export type BenchResult = {
   promptTokens: number;
   completionTokens: number;
   modelErrors: number;
+  /** Time spent inside model calls (sum of their latencies), for the effective tokens/s. Absent on older runs. */
+  modelMs?: number;
+  /** Size of the hidden team used, when the run asked for one. */
+  teamSize?: number;
 };
 
 export type BenchRun = {
@@ -55,7 +64,8 @@ export type BenchRun = {
   project_id: string;
 };
 
-const g = globalThis as unknown as { __millikinBench?: { batch: string; stop: boolean; current?: Run; kill?: () => void } };
+type BenchState = { batch: string; stop: boolean; current?: Run; kill?: () => void; done?: Promise<void>; onUpdate?: (runId: string, patch: Partial<BenchRun>) => void };
+const g = globalThis as unknown as { __millikinBench?: BenchState };
 
 const parse = (r: Record<string, unknown>): BenchRun => ({
   ...(r as unknown as BenchRun),
@@ -70,12 +80,19 @@ const save = (id: string, patch: Partial<Omit<BenchRun, "config" | "result">> & 
     return k === "result" ? JSON.stringify(v ?? null) : (v as string | number | null);
   });
   db().prepare(`UPDATE bench_runs SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`).run(...vals, id);
+  g.__millikinBench?.onUpdate?.(id, patch);
 };
 
 export const benchBusy = () => !!g.__millikinBench;
 
-/** Queue the scenarios with this configuration and run them one after the other in the background. */
-export function startBench(scenarioIds: string[], config: BenchConfig) {
+/** Resolves when the running bench (if any) has finished all its scenarios. */
+export const waitForBench = () => g.__millikinBench?.done ?? Promise.resolve();
+
+/**
+ * Queue the scenarios with this configuration and run them one after the other in the background.
+ * `onUpdate` receives every change of a run's row (status, phase, result), e.g. for a load test's progress.
+ */
+export function startBench(scenarioIds: string[], config: BenchConfig, opts: { onUpdate?: BenchState["onUpdate"] } = {}) {
   if (g.__millikinBench) throw new Error("Un banc d'essai est déjà en cours");
   const scenarios = BENCH_SCENARIOS.filter((s) => scenarioIds.includes(s.id));
   if (!scenarios.length) throw new Error("Choisis au moins un scénario");
@@ -87,8 +104,9 @@ export function startBench(scenarioIds: string[], config: BenchConfig) {
       .run(id, batch, s.id, JSON.stringify(config), now());
     return { id, s };
   });
-  g.__millikinBench = { batch, stop: false };
-  void (async () => {
+  const state: BenchState = { batch, stop: false, onUpdate: opts.onUpdate };
+  g.__millikinBench = state;
+  state.done = (async () => {
     try {
       for (const { id, s } of ids) {
         if (g.__millikinBench?.stop) {
@@ -98,7 +116,7 @@ export function startBench(scenarioIds: string[], config: BenchConfig) {
         await runScenario(id, s, config).catch((e) => save(id, { status: "error", phase: "", error: e instanceof Error ? e.message : String(e), ended_at: now() }));
       }
     } finally {
-      g.__millikinBench = undefined;
+      if (g.__millikinBench === state) g.__millikinBench = undefined;
     }
   })();
   return batch;
@@ -127,15 +145,39 @@ export async function deleteBenchBatch(batch: string) {
 
 const findAgent = (agents: Agent[], name: string) => agents.find((a) => a.name === name) ?? agents.find((a) => a.name.toLowerCase().includes(name.toLowerCase().split(" ")[0]));
 
-async function runScenario(id: string, s: BenchScenario, config: BenchConfig) {
-  if (config.baseline) return runBaseline(id, s, config.baseline);
-  const agents = list<Agent>("agents");
+/** The scenario's own team, among the user's agents (by name). */
+function scenarioTeam(s: BenchScenario) {
+  const agents = userAgents();
   const leads = s.leads.map((n) => findAgent(agents, n));
   const builders = s.builders.map((n) => findAgent(agents, n));
   const missing = [...s.leads, ...s.builders].filter((_, i) => !(i < s.leads.length ? leads[i] : builders[i - s.leads.length]));
   if (missing.length) throw new Error(`Agent introuvable : ${missing.join(", ")} (crée-le depuis la bibliothèque de profils)`);
   const leadIds = leads.map((a) => a!.id);
-  const builderIds = builders.map((a) => a!.id).filter((x) => !leadIds.includes(x));
+  return { leadIds, builderIds: builders.map((a) => a!.id).filter((x) => !leadIds.includes(x)) };
+}
+
+/**
+ * Hidden team of this size (BENCH_TEAMS): one hidden agent per built-in profile, created on first use and
+ * kept in sync with the profile. Hidden agents are flagged `bench` and never listed with the user's agents.
+ */
+export function ensureBenchTeam(size: number) {
+  const spec = benchTeam(size);
+  if (!spec) throw new Error(`Taille d'équipe non prévue : ${size}`);
+  const hidden = list<Agent>("agents").filter((a) => a.bench === "team");
+  const agentFor = (key: string) => {
+    const p = BUILTIN_PROFILES.find((x) => x.id === `builtin:${key}`);
+    if (!p) throw new Error(`Profil introuvable : ${key}`);
+    const { name, role, emoji, color, system_prompt, tools, think } = p;
+    const existing = hidden.find((a) => a.name === name);
+    return upsert<Agent>("agents", { ...(existing ? { id: existing.id } : { model: "", temperature: 0.4, skill_ids: [], kb_ids: [], mcp_ids: [] }), name, role, emoji, color, system_prompt, tools, think, bench: "team" }).id;
+  };
+  return { leadIds: spec.entries.map(agentFor), builderIds: spec.builders.map(agentFor) };
+}
+
+async function runScenario(id: string, s: BenchScenario, config: BenchConfig) {
+  if (config.baseline) return runBaseline(id, s, config.baseline);
+  const { leadIds, builderIds } = config.teamSize ? ensureBenchTeam(config.teamSize) : scenarioTeam(s);
+  const parallel = config.parallel ?? (config.teamSize ? Math.max(1, builderIds.length) : 2);
 
   const dir = path.join(dataDir(), "bench", id);
   await fs.mkdir(dir, { recursive: true });
@@ -171,7 +213,7 @@ async function runScenario(id: string, s: BenchScenario, config: BenchConfig) {
   if (!g.__millikinBench?.stop) {
     save(id, { phase: "build" });
     await withModelOverride({ byAgent: models, fallback: config.leadModel || undefined }, async () => {
-      const chain = startChainRun(project.id, { parallel: 2 });
+      const chain = startChainRun(project.id, { parallel });
       g.__millikinBench!.current = chain;
       await chain.finished;
     });
@@ -184,8 +226,10 @@ async function runScenario(id: string, s: BenchScenario, config: BenchConfig) {
 
   const tasks = list<Task>("tasks").filter((t) => t.project_id === project.id);
   const usage = db()
-    .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(prompt_tokens),0) AS pin, COALESCE(SUM(completion_tokens),0) AS pout, COALESCE(SUM(status = 'error'),0) AS err FROM usage_logs WHERE project_id = ?")
-    .get(project.id) as { n: number; pin: number; pout: number; err: number };
+    .prepare(
+      "SELECT COUNT(*) AS n, COALESCE(SUM(prompt_tokens),0) AS pin, COALESCE(SUM(completion_tokens),0) AS pout, COALESCE(SUM(status = 'error'),0) AS err, COALESCE(SUM(latency_ms),0) AS ms FROM usage_logs WHERE project_id = ?",
+    )
+    .get(project.id) as { n: number; pin: number; pout: number; err: number; ms: number };
   const result: BenchResult = {
     checks,
     passed: checks.filter((c) => c.ok).length,
@@ -201,6 +245,8 @@ async function runScenario(id: string, s: BenchScenario, config: BenchConfig) {
     promptTokens: usage.pin,
     completionTokens: usage.pout,
     modelErrors: usage.err,
+    modelMs: usage.ms,
+    ...(config.teamSize ? { teamSize: config.teamSize } : {}),
   };
   save(id, { status: g.__millikinBench?.stop ? "stopped" : "done", phase: "", ended_at: now(), result });
 }

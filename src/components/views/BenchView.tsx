@@ -6,6 +6,7 @@ import { useT } from "@/i18n";
 import { RIGORS, type Rigor } from "@/lib/rigor";
 import { api, useData, type Meta } from "../api";
 import { Badge, Button, Card, cx, ErrorNote, Field, Input, Select } from "../ui";
+import { LoadTestPanel } from "./LoadTestPanel";
 
 type Scenario = { id: string; name: string; summary: string; brief: string; leads: string[]; builders: string[]; checks: string[] };
 type Result = {
@@ -191,6 +192,8 @@ export function BenchView({ meta }: { meta: Meta }) {
           <p className="text-[11px] text-fg-subtle">{t("Les agents ne sont pas modifiés : les modèles choisis ne valent que pour ce banc d'essai. Compte quelques minutes et quelques centaines de milliers de tokens par scénario.")}</p>
         </Card>
       </div>
+
+      <LoadTestPanel meta={meta} />
 
       <Card className="overflow-x-auto p-4">
         <div className="mb-3 text-sm font-semibold">{t("Résultats")}</div>

@@ -1,7 +1,7 @@
 // Project creation, deletion and statistics (shared by the API and the CLI; access checks stay in the routes).
 import fs from "node:fs";
 import path from "node:path";
-import { db, get, getSettings, list, upsert, type Agent, type Project, type Sprint, type Task, type Team } from "./db";
+import { db, get, getSettings, list, upsert, userAgents, type Agent, type Project, type Sprint, type Task, type Team } from "./db";
 import { ALL_MODULES } from "./modules";
 import { BUILTIN_PROFILES } from "./profiles";
 import { rigorOf } from "./rigor";
@@ -15,7 +15,7 @@ function memberAgent(id: string): string | null {
   if (!id.startsWith("builtin:")) return get<Agent>("agents", id) ? id : null;
   const profile = BUILTIN_PROFILES.find((p) => p.id === id);
   if (!profile) return null;
-  const existing = list<Agent>("agents").find((a) => a.name === profile.name);
+  const existing = userAgents().find((a) => a.name === profile.name);
   if (existing) return existing.id;
   const { name, role, emoji, color, system_prompt, tools, think } = profile;
   return upsert<Agent>("agents", { name, role, emoji, color, system_prompt, tools, think, model: "", temperature: 0.4, skill_ids: [], kb_ids: [], mcp_ids: [] }).id;

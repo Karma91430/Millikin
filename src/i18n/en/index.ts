@@ -5,9 +5,10 @@ import { app } from "./app";
 import { bench } from "./bench";
 import { chat } from "./chat";
 import { knowledge } from "./knowledge";
+import { loadtest } from "./loadtest";
 import { machine } from "./machine";
 import { models } from "./models";
 import { pilot } from "./pilot";
 import { projects } from "./projects";
 
-export const EN: Record<string, string> = { ...app, ...admin, ...agents, ...chat, ...knowledge, ...models, ...projects, ...machine, ...pilot, ...bench };
+export const EN: Record<string, string> = { ...app, ...admin, ...agents, ...chat, ...knowledge, ...models, ...projects, ...machine, ...pilot, ...bench, ...loadtest };
