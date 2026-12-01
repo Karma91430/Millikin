@@ -233,6 +233,8 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   credit_weights: JSON.stringify({ ollama: 0.1, openai: 1, anthropic: 1, "claude-code": 1, codex: 1 }),
   /** Automatic relaunches of a rejected or failed task before asking a person (0 = off). */
   task_auto_retries: "5",
+  /** Measured generation speed per model name, in tokens/s (JSON, written by millikin models speed). */
+  model_speeds: "{}",
 };
 
 export function getSettings(): Record<string, string> {
@@ -240,6 +242,16 @@ export function getSettings(): Record<string, string> {
   const out = { ...DEFAULT_SETTINGS };
   for (const r of rows) out[r.key] = r.value;
   return out;
+}
+
+/** Generation speeds measured on this machine: model name → tokens/s. */
+export function measuredSpeeds(): Record<string, number> {
+  try {
+    const v = JSON.parse(getSettings().model_speeds || "{}") as Record<string, unknown>;
+    return Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => typeof e[1] === "number"));
+  } catch {
+    return {};
+  }
 }
 
 export function setSettings(values: Record<string, string>) {

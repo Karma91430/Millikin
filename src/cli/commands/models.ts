@@ -1,8 +1,10 @@
 // Providers, models (default choice, test) and usage.
+import { listSpeedTargets, measureSpeed, saveSpeed, type SpeedResult, type SpeedTarget } from "../../lib/speedtest";
 import type { Row } from "../core/backend";
-import { c, CliError, EXIT, fields, out, print, printJson, table, usageError } from "../core/output";
+import { interruptible } from "../core/follow";
+import { c, CliError, EXIT, fields, info, out, print, printJson, table, usageError } from "../core/output";
 import type { CommandGroup, Ctx } from "../core/registry";
-import { arg, int, pick, str } from "../core/util";
+import { arg, choose, flag, int, pick, str } from "../core/util";
 
 async function findProvider(ctx: Ctx, ref: string): Promise<Row> {
   const rows = await ctx.backend.list("providers");
@@ -126,6 +128,93 @@ async function usage(ctx: Ctx) {
   }
 }
 
+const PROMPTS: Record<string, number> = { short: 32, long: 2000 };
+
+async function speedTarget(ctx: Ctx): Promise<SpeedTarget> {
+  const lists = await listSpeedTargets(str(ctx, "provider"));
+  if (!lists.length) throw new CliError(str(ctx, "provider") ? `Fournisseur introuvable ou non mesurable : ${str(ctx, "provider")}` : "Aucun fournisseur Ollama ou compatible OpenAI actif", EXIT.notFound);
+  const all = lists.flatMap((l) => l.models.map((model) => ({ ref: `${l.provider.slug}/${model}`, model, provider: l.provider })));
+  for (const l of lists) if (l.error) info(c.yellow(`${l.provider.name} : ${l.error}`));
+  const ref = ctx.args[0];
+  if (ref) {
+    const t = all.find((x) => x.ref === ref) ?? all.find((x) => x.model === ref);
+    if (!t) throw new CliError(`Modèle introuvable chez les fournisseurs actifs : ${ref}`, EXIT.notFound, "Sans argument, la commande propose la liste.");
+    return t;
+  }
+  return choose(
+    "Modèle à mesurer :",
+    all.map((t) => ({ label: t.ref, group: t.provider.name, value: t })),
+  );
+}
+
+function bar(done: number, total: number, label: string) {
+  if (out.json || out.quiet || !process.stderr.isTTY) return;
+  const w = 24;
+  const fill = Math.round((done / Math.max(1, total)) * w);
+  process.stderr.write(`\r${"█".repeat(fill)}${"░".repeat(w - fill)} ${done}/${total} ${label}\x1b[K`);
+}
+
+function printSpeed(r: SpeedResult) {
+  const row = (label: string, s: { median: number; min: number; max: number } | null, unit: string) => (s ? { mesure: label, mediane: `${s.median} ${unit}`, min: `${s.min}`, max: `${s.max}` } : null);
+  print(`${c.bold(r.ref)} ${c.dim(`· ${r.runs} mesure(s) × ${r.concurrency} requête(s) · ${r.maxTokens} jetons max · prompt ≈ ${r.promptTokens} jetons`)}`);
+  table(
+    [
+      row("Génération", r.genTokensPerSec, "jetons/s"),
+      row("Prompt (prefill)", r.promptTokensPerSec, "jetons/s"),
+      row("1er jeton (TTFT)", r.ttftMs, "ms"),
+    ].filter((x): x is NonNullable<typeof x> => !!x),
+    [
+      { key: "mesure", label: "MESURE" },
+      { key: "mediane", label: "MÉDIANE" },
+      { key: "min", label: "MIN" },
+      { key: "max", label: "MAX" },
+    ],
+  );
+  fields([
+    ["Débit agrégé", r.aggregateTokensPerSec === null ? "" : `${r.aggregateTokensPerSec} jetons/s pour ${r.concurrency} requêtes simultanées`],
+    ["Chargement", r.loadMs === null ? "" : `${r.loadMs} ms`],
+    ["Mémoire", r.memoryGB === null ? "" : `${r.memoryGB} Go (dont ${r.vramGB} Go en mémoire GPU)`],
+  ]);
+  if (r.source === "chunks") print(c.yellow("Estimation : le serveur ne renvoie pas l'usage, les jetons sont comptés par fragments du flux."));
+  if (r.providerType !== "ollama") print(c.dim("Prefill estimé : jetons du prompt / temps jusqu'au premier jeton (réseau et file d'attente compris)."));
+}
+
+async function modelSpeed(ctx: Ctx) {
+  const target = await speedTarget(ctx);
+  const prompt = str(ctx, "prompt");
+  if (prompt && !(prompt in PROMPTS)) throw usageError("--prompt : short ou long");
+  const opts = {
+    runs: int(ctx, "runs", 3)!,
+    maxTokens: int(ctx, "max-tokens", 256)!,
+    promptTokens: int(ctx, "prompt-tokens") ?? PROMPTS[prompt ?? "short"],
+    concurrency: int(ctx, "concurrency", 1)!,
+    cold: flag(ctx, "cold"),
+  };
+  if (opts.runs < 1 || opts.maxTokens < 1 || opts.concurrency < 1 || opts.promptTokens < 1) throw usageError("--runs, --max-tokens, --concurrency et --prompt-tokens attendent des nombres positifs");
+  if (opts.cold && target.provider.type !== "ollama") info(c.yellow("--cold ne décharge que les modèles Ollama : mesure à chaud."));
+  const controller = new AbortController();
+  info(c.dim(`Mesure de ${target.ref}…`));
+  const { value, interrupted } = await interruptible(
+    () => measureSpeed(target, { ...opts, signal: controller.signal }, (p) => bar(p.done, p.total, p.label)).catch((e) => {
+      if (controller.signal.aborted) return undefined;
+      throw e;
+    }),
+    () => controller.abort(),
+  );
+  if (!out.json && !out.quiet && process.stderr.isTTY) process.stderr.write("\r\x1b[K");
+  if (interrupted || !value) {
+    info(c.yellow("Mesure annulée."));
+    return EXIT.interrupted;
+  }
+  if (!flag(ctx, "no-save") && value.genTokensPerSec.median > 0) saveSpeed(target.model, value.genTokensPerSec.median);
+  if (out.json) printJson(value);
+  else if (out.quiet) print(String(value.genTokensPerSec.median));
+  else {
+    printSpeed(value);
+    if (!flag(ctx, "no-save")) print(c.dim(`Débit enregistré pour ${target.model} (réglage model_speeds).`));
+  }
+}
+
 export const modelsGroup: CommandGroup = {
   id: "models",
   title: "Modèles et fournisseurs",
@@ -155,6 +244,28 @@ export const modelsGroup: CommandGroup = {
       options: [{ name: "role", short: "r", value: "<rôle>", description: "chat (défaut), embedding ou escalation." }],
       examples: ["millikin models default", "millikin models default ollama/qwen3:8b", "millikin models default ollama/nomic-embed-text:latest --role embedding"],
       run: modelDefault,
+    },
+    {
+      name: "models speed",
+      aliases: ["model speed", "models bench"],
+      usage: "models speed [modèle] [--provider <p>] [--runs <n>] [--prompt short|long] [--max-tokens <n>] [--concurrency <n>] [--cold]",
+      summary: "Mesurer les jetons/s d'un modèle (génération, prompt, 1er jeton, chargement, mémoire)",
+      description:
+        "Sans modèle, propose la liste des modèles servis par les fournisseurs actifs : modèles installés d'Ollama, et modèles de chaque serveur compatible OpenAI (vLLM, LM Studio…). Ollama donne ses propres mesures (génération, prompt, chargement) et la mémoire occupée ; pour un serveur compatible OpenAI, la requête est suivie en flux : temps jusqu'au premier jeton, puis débit sur les jetons suivants (usage du serveur, ou comptage des fragments signalé comme estimation). Une requête de chauffe précède les mesures, sauf avec --cold (Ollama : le modèle est déchargé d'abord et son temps de chargement mesuré). --concurrency envoie plusieurs requêtes à la fois et donne le débit agrégé (utile avec vLLM) ; Millikin n'impose pas de limite de concurrence par fournisseur. Le débit médian est enregistré dans le réglage model_speeds (sauf --no-save). Ctrl-C annule.",
+      options: [
+        { name: "provider", value: "<fournisseur>", description: "Ne proposer que les modèles de ce fournisseur (slug)." },
+        { name: "runs", short: "n", value: "<n>", description: "Mesures (3 par défaut) : médiane, min et max." },
+        { name: "prompt", value: "<taille>", description: "short (≈ 32 jetons, défaut) ou long (≈ 2000 jetons)." },
+        { name: "prompt-tokens", value: "<n>", description: "Prompt synthétique d'environ n jetons (mesure du prefill)." },
+        { name: "max-tokens", value: "<n>", description: "Jetons générés au plus par requête (256 par défaut)." },
+        { name: "concurrency", short: "c", value: "<n>", description: "Requêtes simultanées par mesure (1 par défaut)." },
+        { name: "cold", description: "À froid : décharge le modèle (Ollama) et garde la première mesure." },
+        { name: "no-save", description: "Ne pas enregistrer le débit mesuré." },
+      ],
+      examples: ["millikin models speed", "millikin models speed ollama/qwen3:8b --runs 5", "millikin models speed --provider vllm --concurrency 8 --prompt long", "millikin models speed ollama/qwen3:8b --cold --json"],
+      availability: "local",
+      localReason: "la mesure part de cette machine vers le fournisseur",
+      run: modelSpeed,
     },
     { name: "usage", aliases: ["models usage"], usage: "usage [--days <n>]", summary: "Consommation des modèles (appels, jetons, latence)", options: [{ name: "days", value: "<n>", description: "Période en jours (7 par défaut)." }], run: usage },
   ],

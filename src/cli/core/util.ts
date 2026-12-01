@@ -93,3 +93,27 @@ export async function readStdin(): Promise<string> {
   for await (const ch of process.stdin) chunks.push(ch as Buffer);
   return Buffer.concat(chunks).toString("utf8");
 }
+
+/** Interactive choice in a numbered list (number, or part of the name); terminal only. */
+export async function choose<T>(title: string, items: { label: string; group?: string; value: T }[]): Promise<T> {
+  if (!items.length) throw new CliError(`${title} : rien à choisir`, EXIT.notFound);
+  if (!process.stdin.isTTY) throw usageError(`${title} : précise-le en argument (pas de choix interactif sans terminal)`);
+  let group: string | undefined;
+  process.stderr.write(`${title}\n`);
+  items.forEach((it, i) => {
+    if (it.group !== undefined && it.group !== group) {
+      group = it.group;
+      process.stderr.write(`  ${it.group}\n`);
+    }
+    process.stderr.write(`    ${String(i + 1).padStart(2)}. ${it.label}\n`);
+  });
+  for (;;) {
+    const a = (await ask("Numéro ou nom (vide pour annuler) : ")).trim();
+    if (!a) throw new CliError("Annulé", EXIT.error);
+    const n = Number(a);
+    if (Number.isInteger(n) && n >= 1 && n <= items.length) return items[n - 1].value;
+    const hits = items.filter((it) => norm(it.label).includes(norm(a)));
+    if (hits.length === 1) return hits[0].value;
+    process.stderr.write(hits.length ? `Plusieurs correspondances (${hits.length}) : précise.\n` : "Aucune correspondance.\n");
+  }
+}
