@@ -4,6 +4,7 @@ import type { CommandGroup } from "../core/registry";
 import { chatGroup } from "./chat";
 import { knowledgeGroup } from "./knowledge";
 import { libraryGroup } from "./library";
+import { loadtestGroup } from "./loadtest";
 import { modelsGroup } from "./models";
 import { projectsGroup } from "./projects";
 import { runsGroup } from "./runs";
@@ -13,6 +14,6 @@ import { systemGroup } from "./system";
 import { tasksGroup } from "./tasks";
 import { teamGroup } from "./team";
 
-export const groups: CommandGroup[] = [chatGroup, projectsGroup, tasksGroup, sprintsGroup, runsGroup, teamGroup, modelsGroup, libraryGroup, setupGroup, knowledgeGroup, systemGroup];
+export const groups: CommandGroup[] = [chatGroup, projectsGroup, tasksGroup, sprintsGroup, runsGroup, teamGroup, modelsGroup, libraryGroup, setupGroup, loadtestGroup, knowledgeGroup, systemGroup];
 
 export const commands = groups.flatMap((g) => g.commands);
