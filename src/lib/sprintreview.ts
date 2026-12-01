@@ -3,7 +3,7 @@
 import { db, get, list, newId, now, taskContext, upsert, type Agent, type Project, type Sprint, type SprintAnalytics, type SprintReview, type Task } from "./db";
 import type { Trace } from "./trace";
 import { runAgent, teamRuntime } from "./orchestrator";
-import { activeRunFor, startRun, type Run } from "./runs";
+import { assertRunFree, startRun, type Run } from "./runs";
 import { workspaceFor } from "./tools";
 
 const DAY = 86_400_000;
@@ -162,7 +162,7 @@ export function startSprintReview(sprintId: string, analytics?: SprintAnalytics)
   if (!sprint) throw new Error("Sprint introuvable");
   const project = get<Project>("projects", sprint.project_id);
   if (!project) throw new Error("Projet introuvable");
-  if (activeRunFor(reviewKey(sprintId))) throw new Error("La revue de ce sprint est déjà en cours");
+  assertRunFree(reviewKey(sprintId), "La revue de ce sprint est déjà en cours");
   const team = teamRuntime(project.team);
   const reviewers = (team.spec.entry_ids.length ? team.spec.entry_ids : team.spec.agent_ids.slice(0, 1)).map((id) => team.agents.get(id)).filter((a): a is Agent => !!a);
   if (!reviewers.length) throw new Error("Définis au moins un premier contact (★) dans l'équipe du projet");

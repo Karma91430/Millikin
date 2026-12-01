@@ -4,7 +4,7 @@ import type { ChatMessage } from "@/lib/gateway";
 import { PLANNING_SCOPING, runAgent, teamRuntime, type Phase, type TeamRuntime } from "@/lib/orchestrator";
 import { planProject } from "@/lib/planner";
 import { appendDecision } from "@/lib/decisions";
-import { activeRunFor, startRun, streamRun } from "@/lib/runs";
+import { assertRunFree, startRun, streamRun } from "@/lib/runs";
 import { workspaceFor } from "@/lib/tools";
 
 type Body = {
@@ -43,8 +43,13 @@ export async function POST(req: Request) {
     if (!speaker) return Response.json({ error: "Ce projet n'a pas de premier contact : définis-le dans l'onglet Équipe du projet." }, { status: 400 });
   } else speaker = get<Agent>("agents", body.targetId);
   if (!speaker) return Response.json({ error: "Agent introuvable" }, { status: 404 });
-  if (body.conversationId && activeRunFor(body.conversationId))
-    return Response.json({ error: "Une réponse est déjà en cours dans cette conversation" }, { status: 409 });
+  if (body.conversationId) {
+    try {
+      assertRunFree(body.conversationId, "Une réponse est déjà en cours dans cette conversation");
+    } catch (e) {
+      return Response.json({ error: e instanceof Error ? e.message : String(e) }, { status: 409 });
+    }
+  }
 
   // ---- conversation + phase
   let conversationId: string = body.conversationId ?? "";

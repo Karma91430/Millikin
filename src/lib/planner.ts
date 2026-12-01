@@ -6,7 +6,7 @@ import { complete } from "./gateway";
 import { runAgent, slugify, teamRuntime } from "./orchestrator";
 import { projectMap } from "./projectmap";
 import { defaultGranularity, PLANNING_RIGOR, rigorOf } from "./rigor";
-import { activeRunFor, startRun, type Run } from "./runs";
+import { assertRunFree, startRun, type Run } from "./runs";
 import type { TraceEvent } from "./trace";
 import { toPoints, workspaceFor } from "./tools";
 
@@ -263,7 +263,7 @@ Réponds UNIQUEMENT par un bloc JSON de cette forme, sans explication autour (le
 export function startPlanRun(projectId: string, opts: { brief?: string; sprints: boolean; granularity?: Granularity }): Run {
   const project = get<Project>("projects", projectId);
   if (!project) throw new Error("Projet introuvable");
-  if (activeRunFor(planKey(projectId))) throw new Error("Une planification est déjà en cours");
+  assertRunFree(planKey(projectId), "Une planification est déjà en cours");
   if (!teamRuntime(project.team).spec.entry_ids.length) throw new Error("Définis au moins un premier contact (★) dans l'équipe du projet");
   return startRun(
     { id: newId(), conversationId: planKey(projectId), targetType: "task", targetId: projectId, title: "Planification du projet", userMessage: opts.brief ?? "" },

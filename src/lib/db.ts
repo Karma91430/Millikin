@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, user_id TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS bench_runs (
   id TEXT PRIMARY KEY, batch TEXT NOT NULL, scenario TEXT NOT NULL, config TEXT DEFAULT '{}', status TEXT DEFAULT 'queued',
   phase TEXT DEFAULT '', started_at INTEGER, ended_at INTEGER, result TEXT, error TEXT DEFAULT '', project_id TEXT DEFAULT '', created_at INTEGER);
+CREATE TABLE IF NOT EXISTS run_locks (
+  key TEXT PRIMARY KEY, run_id TEXT NOT NULL, title TEXT DEFAULT '', target_type TEXT DEFAULT '', target_id TEXT DEFAULT '',
+  owner TEXT NOT NULL, label TEXT DEFAULT '', pid INTEGER, host TEXT DEFAULT '', started_at INTEGER, heartbeat_at INTEGER,
+  expires_at INTEGER, stop_requested INTEGER DEFAULT 0);
 `;
 
 // Columns added after the first release: [table, column, definition].
