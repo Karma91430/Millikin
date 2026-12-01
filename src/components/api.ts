@@ -6,6 +6,7 @@ import type { TeamSpec } from "@/lib/team";
 export type { ProjectResources } from "@/lib/resources";
 import type { Trace } from "@/lib/trace";
 export type { Link, TeamSpec } from "@/lib/team";
+export type { LocalOnlyReport } from "@/lib/localOnly";
 
 export type Agent = {
   id: string;

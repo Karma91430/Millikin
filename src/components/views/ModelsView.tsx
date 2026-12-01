@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { api, crud, formatBytes, useData, type Meta, type Provider } from "../api";
 import { Badge, Button, Card, cx, ErrorNote, Field, Input, PageHeader } from "../ui";
+import { localBlock, useLocalOnly } from "./LocalOnlyView";
 
 type Installed = { name: string; size: number; family?: string; parameter_size?: string; quantization?: string; capabilities: string[] };
 type Loaded = { name: string; size: number; size_vram: number; expires_at: string; context_length?: number };
@@ -431,6 +432,7 @@ const GROUPS: [string, string][] = [
 function Providers({ providers, reload }: { providers: Provider[]; reload: () => void }) {
   const { t } = useT();
   const meta = useData<Meta>("/api/meta");
+  const local = useLocalOnly();
   const presets = meta.data?.presets ?? {};
   const [draft, setDraft] = useState<{ preset: string; slug: string; name: string; type: string; base_url: string; api_key: string } | null>(null);
   const [status, setStatus] = useState<Record<string, { ok: boolean; text: string } | "busy">>({});
@@ -454,8 +456,9 @@ function Providers({ providers, reload }: { providers: Provider[]; reload: () =>
       </p>
       {providers.map((p) => {
         const st = status[p.id];
+        const blocked = localBlock(local.data, p.id);
         return (
-          <Card key={p.id} className="flex flex-wrap items-center gap-3 p-3">
+          <Card key={p.id} className={cx("flex flex-wrap items-center gap-3 p-3", blocked && "opacity-60")}>
             <span className={cx("h-2 w-2 rounded-full", p.enabled ? "bg-emerald-400" : "bg-fg-subtle")} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-sm font-medium">
@@ -466,6 +469,7 @@ function Providers({ providers, reload }: { providers: Provider[]; reload: () =>
                 {p.base_url}
                 {p.api_key ? ` · ${t("clé")} ••••${p.api_key.slice(-4)}` : ""}
               </div>
+              {blocked && <div className="mt-1 text-xs text-amber-400">{t("Bloqué par le mode 100 % local : {reason}", { reason: blocked })}</div>}
               {st && st !== "busy" && <div className={cx("mt-1 text-xs", st.ok ? "text-emerald-400" : "text-red-400")}>{st.text}</div>}
             </div>
             <Button size="sm" onClick={() => test(p)} disabled={st === "busy"}>
