@@ -204,6 +204,18 @@ try {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// ---------------------------------------------------------------- NVFP4 on Blackwell
+const gpu = (name) => ({ ...DGX, gpus: [{ name, vramGB: 284, kind: "nvidia" }] });
+ok(lib.isBlackwell(gpu("NVIDIA GB300")) && lib.isBlackwell(gpu("NVIDIA B200")) && !lib.isBlackwell(gpu("NVIDIA H100 80GB HBM3")) && !lib.isBlackwell(gpu("NVIDIA GH200 480GB")), "Blackwell detection");
+const twoFormats = [
+  { kind: "huggingface", repo: "acme/M-FP8", format: "fp8", sizeGB: 30 },
+  { kind: "huggingface", repo: "acme/M-NVFP4", format: "nvfp4", sizeGB: 17 },
+];
+ok(lib.sourceFor(twoFormats, "vllm").repo === "acme/M-FP8", "vLLM picks FP8 without Blackwell");
+ok(lib.sourceFor(twoFormats, "vllm", { nvfp4: true }).repo === "acme/M-NVFP4", "vLLM picks NVFP4 on Blackwell");
+const m = { name: "acme-m", family: "M", params: 30, sizeGB: 30, uses: ["general"], tools: true, note: "", tier: 3, ctx: 32768, sources: twoFormats };
+ok(library(gpu("NVIDIA GB300"), 16384, [], {}, [m], "vllm")[0].quant === "NVFP4" && library(gpu("NVIDIA H100 80GB HBM3"), 16384, [], {}, [m], "vllm")[0].quant === "FP8", "library sizes the model on the format the GPU runs");
+
 console.log(`snapshot ${snapshot.generatedAt}: ${snapshot.models.length} synced models (Ollama ${snapshot.counts.ollama}, Hugging Face ${snapshot.counts.huggingface}, both ${snapshot.counts.both}), ${full.length} in the library, ${(size / 1e6).toFixed(2)} MB`);
 console.log(`DGX (vLLM): ${dgxRoles.map((r) => `${r.role}=${r.best?.name}`).join("  ")}`);
 console.log(`${checks} checks passed`);

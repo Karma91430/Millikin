@@ -170,9 +170,15 @@ export const commercialOf = (license?: string): Commercial | undefined => (licen
 const BYTES_PER_PARAM: Record<HfFormat | "ollama", number> = { bf16: 2, fp16: 2, fp32: 4, fp8: 1.05, int8: 1.05, nvfp4: 0.6, mxfp4: 0.55, awq: 0.6, gptq: 0.6, int4: 0.6, gguf: 0.6, ollama: 0.6 };
 /**
  * Formats vLLM serves on any recent NVIDIA GPU, preferred first: FP8 (near-lossless, half of BF16), MXFP4 (gpt-oss's
- * native format), BF16, then the 4-bit integer quantisations. NVFP4 needs Blackwell GPUs: never the default choice.
+ * native format), BF16, then the 4-bit integer quantisations. NVFP4 needs Blackwell GPUs: preferred there, else last.
  */
 const VLLM_FORMATS: HfFormat[] = ["fp8", "mxfp4", "bf16", "fp16", "int8", "awq", "gptq", "int4", "fp32"];
+const VLLM_FORMATS_BLACKWELL: HfFormat[] = ["nvfp4", ...VLLM_FORMATS];
+
+/** Blackwell NVIDIA GPUs (B100/B200/B300, GB200/GB300, RTX 50xx, RTX PRO Blackwell) run NVFP4 natively. */
+export const isBlackwell = (hw: Pick<Hardware, "gpus">) =>
+  hw.gpus.some((g) => g.kind === "nvidia" && /\b(G?B[123]00|RTX 50\d0|Blackwell)\b/i.test(g.name));
+export type SourceOptions = { nvfp4?: boolean };
 
 export const sourceKey = (s: ModelSource) => (s.kind === "ollama" ? s.tag : s.repo).toLowerCase();
 /** Every name a source answers to: its tag and aliases, or its repo. */
@@ -182,11 +188,12 @@ const sourceSize = (s: ModelSource, params?: number) => s.sizeGB ?? (params ? Ma
 export const vllmServable = (s: ModelSource): s is HfSource => s.kind === "huggingface" && s.format !== "gguf" && s.vllm !== false;
 
 /** The source a backend would use: the Ollama tag; for vLLM the preferred format (VLLM_FORMATS order, the publisher's repo first); for llama.cpp a GGUF repo. */
-export function sourceFor(sources: ModelSource[], backend: Backend): ModelSource | undefined {
+export function sourceFor(sources: ModelSource[], backend: Backend, opts: SourceOptions = {}): ModelSource | undefined {
   if (backend === "ollama") return sources.find((s) => s.kind === "ollama");
   if (backend === "llamacpp") return sources.find((s) => s.kind === "huggingface" && s.format === "gguf");
   const served = sources.filter(vllmServable);
-  const rank = (s: HfSource) => (VLLM_FORMATS.includes(s.format) ? VLLM_FORMATS.indexOf(s.format) : VLLM_FORMATS.length);
+  const order = opts.nvfp4 ? VLLM_FORMATS_BLACKWELL : VLLM_FORMATS;
+  const rank = (s: HfSource) => (order.includes(s.format) ? order.indexOf(s.format) : order.length);
   return [...served].sort((a, b) => rank(a) - rank(b))[0];
 }
 
@@ -319,10 +326,10 @@ export function mergeCatalog(synced: SyncedModel[] = [], curated: CatalogModel[]
  * The catalogue as one backend sees it: models it can run, each sized on the source that backend would use
  * (sourceFor), that source first. Other models are left out.
  */
-export function forBackend(list: CatalogModel[], backend: Backend): CatalogModel[] {
+export function forBackend(list: CatalogModel[], backend: Backend, opts: SourceOptions = {}): CatalogModel[] {
   return list.flatMap((m) => {
     const sources = m.sources ?? [{ kind: "ollama", tag: m.name, sizeGB: m.sizeGB, quant: m.quant }];
-    const s = sourceFor(sources, backend);
+    const s = sourceFor(sources, backend, opts);
     if (!s) return [];
     const sizeGB = sourceSize(s, m.totalParams ?? m.params) ?? m.sizeGB;
     return [{ ...m, sizeGB, quant: s.kind === "ollama" ? (s.quant ?? m.quant) : s.format.toUpperCase(), sources: [s, ...sources.filter((x) => x !== s)] }];
@@ -426,7 +433,7 @@ export function rolesOf(m: CatalogModel): Role[] {
  */
 export function library(hw: Hardware, numCtx: number, installed: string[], measured: MeasuredSpeeds = {}, catalog: CatalogModel[] = CATALOG, backend?: Backend): LibraryModel[] {
   const speeds = new Map(Object.entries(measured).map(([k, v]) => [bare(k), v]));
-  return assess(hw, numCtx, installed, backend ? forBackend(catalog, backend) : catalog).map((m) => {
+  return assess(hw, numCtx, installed, backend ? forBackend(catalog, backend, { nvfp4: isBlackwell(hw) }) : catalog).map((m) => {
     const real = m.uses.includes("embedding") ? undefined : aliases(m).map((a) => speeds.get(a)).find((v) => v !== undefined);
     return {
       ...m,
