@@ -1,5 +1,6 @@
 import { list, type ModelRow, type Provider } from "@/lib/db";
 import { discoverModels, ollamaBase, ollamaHeaders, PROVIDER_PRESETS } from "@/lib/gateway";
+import { providerAllowed } from "@/lib/localOnly";
 import { BUILTIN_TOOLS } from "@/lib/orchestrator";
 
 /** Static catalogs the UI needs: presets, built-in tools, and the model list as "slug/model" refs. */
@@ -8,6 +9,7 @@ export async function GET() {
   // Keep the catalog in sync with Ollama (models pulled or removed from the CLI, first launch…).
   const catalog = list<ModelRow>("models");
   for (const p of providers.filter((x) => x.enabled && x.type === "ollama")) {
+    if (!(await providerAllowed(p))) continue;
     const installed = await fetch(`${ollamaBase(p)}/api/tags`, { headers: ollamaHeaders(p), signal: AbortSignal.timeout(2000) })
       .then((r) => r.json() as Promise<{ models?: { name: string }[] }>)
       .then((j) => (j.models ?? []).map((m) => m.name).sort())

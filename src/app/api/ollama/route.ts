@@ -1,6 +1,7 @@
 import { withAccess } from "@/lib/access";
 import { get, list, type Provider } from "@/lib/db";
 import { capabilities, discoverModels, ollamaBase, ollamaHeaders } from "@/lib/gateway";
+import { assertLocalProvider, modelDownloadNotice } from "@/lib/localOnly";
 
 function host(id: string | null): Provider {
   const p = id ? get<Provider>("providers", id) : list<Provider>("providers").find((x) => x.enabled && x.type === "ollama");
@@ -12,6 +13,7 @@ function host(id: string | null): Provider {
 export async function GET(req: Request) {
   try {
     const p = host(new URL(req.url).searchParams.get("providerId"));
+    await assertLocalProvider(p);
     const base = ollamaBase(p);
     const h = ollamaHeaders(p);
     const [tags, ps, version] = await Promise.all([
@@ -48,6 +50,7 @@ async function handlePOST(req: Request) {
   const { action, model, providerId } = (await req.json()) as { action: string; model?: string; providerId?: string };
   try {
     const p = host(providerId ?? null);
+    await assertLocalProvider(p);
     const base = ollamaBase(p);
     const h = ollamaHeaders(p);
     if (action === "sync") return Response.json(await discoverModels(p));
@@ -63,10 +66,15 @@ async function handlePOST(req: Request) {
       return Response.json({ ok: true });
     }
     if (action === "pull") {
+      // An explicit action of the user; in 100 % local mode it may be refused, else it starts with a warning.
+      const notice = modelDownloadNotice(`le modèle ${model}`);
       const r = await fetch(`${base}/api/pull`, { method: "POST", headers: h, body: JSON.stringify({ model, stream: true }), signal: req.signal });
       if (!r.ok || !r.body) throw new Error(await r.text());
       // Relay Ollama's NDJSON progress, then resync the catalog once the pull finishes.
       const relay = new TransformStream<Uint8Array, Uint8Array>({
+        start(ctrl) {
+          if (notice) ctrl.enqueue(new TextEncoder().encode(`${JSON.stringify({ status: notice })}\n`));
+        },
         async flush() {
           await discoverModels(p).catch(() => {});
         },
